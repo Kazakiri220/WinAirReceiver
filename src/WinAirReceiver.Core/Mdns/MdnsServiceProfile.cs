@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Net;
+
+namespace WinAirReceiver.Mdns;
+
+public sealed record MdnsServiceProfile(
+    string DeviceId,
+    string ReceiverName,
+    string HostName,
+    IPAddress Address,
+    int RtspPort)
+{
+    public string ServiceType => ReceiverDefaults.RaopServiceType;
+
+    public string InstanceName => $"{BuildInstanceLabel(DeviceId, ReceiverName)}.{ServiceType}";
+
+    public string HostFullName => $"{HostName}.local";
+
+    public IReadOnlyList<string> TxtRecords =>
+    [
+        "txtvers=1",
+        "tp=UDP",
+        "sm=false",
+        "sv=false",
+        "ek=1",
+        "et=0,1",
+        "md=0,1,2",
+        "cn=0,1",
+        "ch=2",
+        "ss=16",
+        "sr=44100",
+        "pw=false",
+        "vn=3"
+    ];
+
+    public static MdnsServiceProfile Create(string deviceId, string receiverName, IPAddress address, int rtspPort)
+    {
+        var hostName = $"winaireceiver-{deviceId.ToLowerInvariant()}";
+        return new MdnsServiceProfile(deviceId, receiverName, hostName, address, rtspPort);
+    }
+
+    private static string BuildInstanceLabel(string deviceId, string receiverName)
+    {
+        var sanitizedName = string.Join(' ', receiverName.Split(['.', '\\', '/'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+        if (string.IsNullOrWhiteSpace(sanitizedName))
+        {
+            sanitizedName = ReceiverDefaults.DefaultReceiverName;
+        }
+
+        var prefix = deviceId + "@";
+        var maxNameLength = Math.Max(1, 63 - prefix.Length);
+        if (sanitizedName.Length > maxNameLength)
+        {
+            sanitizedName = sanitizedName[..maxNameLength];
+        }
+
+        return prefix + sanitizedName;
+    }
+}
