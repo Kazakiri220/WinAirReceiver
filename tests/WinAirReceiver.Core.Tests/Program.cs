@@ -24,7 +24,10 @@ var tests = new (string Name, Func<Task<bool>> Run)[]
     ("RTSP Apple-Challenge response", RtspIntegrationSmokeTests.HandlesAppleChallengeResponseAsync),
     ("RTSP ANNOUNCE audio configuration", RtspIntegrationSmokeTests.ConfiguresRaopAudioStreamFromAnnounceAsync),
     ("RTP UDP reception", RtspIntegrationSmokeTests.ReceivesRtpUdpPacketsAfterSetupAsync),
-    ("RTP PCM diagnostics", RtspIntegrationSmokeTests.LogsPcmDiagnosticsFromRtpDataAsync)
+    ("RTP PCM diagnostics", RtspIntegrationSmokeTests.LogsPcmDiagnosticsFromRtpDataAsync),
+    ("RTP PCM audio sink", RtspIntegrationSmokeTests.WritesDecodedPcmToAudioSinkAndKeepsDiagnosticsAsync),
+    ("RTSP playback lifecycle resets", RtspIntegrationSmokeTests.ResetsAudioSinkAcrossRtspLifecycleAsync),
+    ("RTSP active session replacement reset", RtspIntegrationSmokeTests.ResetsAudioSinkWhenActiveSessionIsReplacedAsync)
 };
 
 var failed = 0;

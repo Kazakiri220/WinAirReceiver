@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Net;
+using WinAirReceiver.Audio;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtp;
@@ -13,10 +14,12 @@ internal sealed class RtspSessionState : IDisposable
     private UdpPortLease? controlPort;
     private UdpPortLease? timingPort;
     private RtpUdpSession? rtpSession;
+    private readonly IPcmAudioSink? audioSink;
 
-    public RtspSessionState(IPAddress localAddress)
+    public RtspSessionState(IPAddress localAddress, IPcmAudioSink? audioSink = null)
     {
         LocalAddress = localAddress;
+        this.audioSink = audioSink;
         SessionId = Guid.NewGuid().ToString("N")[..16];
     }
 
@@ -53,7 +56,7 @@ internal sealed class RtspSessionState : IDisposable
         }
 
         rtpSession?.Dispose();
-        rtpSession = new RtpUdpSession(dataPort.Client, controlPort.Client, timingPort.Client, logger, SessionId, remoteIp, AudioStream);
+        rtpSession = new RtpUdpSession(dataPort.Client, controlPort.Client, timingPort.Client, logger, SessionId, remoteIp, AudioStream, audioSink);
     }
 
     public void Dispose()

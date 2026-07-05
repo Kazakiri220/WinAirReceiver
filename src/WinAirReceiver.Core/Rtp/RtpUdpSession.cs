@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Net.Sockets;
+using WinAirReceiver.Alac;
+using WinAirReceiver.Audio;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Raop;
 
@@ -17,8 +19,10 @@ internal sealed class RtpUdpSession : IDisposable
     private readonly string sessionId;
     private readonly string? rtspRemoteIp;
     private readonly RaopAudioStreamContext? audioStream;
+    private readonly IPcmAudioSink? audioSink;
     private readonly Task[] receiverTasks;
     private int disposed;
+    private long playbackProblemCount;
 
     public RtpUdpSession(
         UdpClient dataClient,
@@ -27,12 +31,14 @@ internal sealed class RtpUdpSession : IDisposable
         IStructuredLogger logger,
         string sessionId,
         string? rtspRemoteIp,
-        RaopAudioStreamContext? audioStream)
+        RaopAudioStreamContext? audioStream,
+        IPcmAudioSink? audioSink = null)
     {
         this.logger = logger;
         this.sessionId = sessionId;
         this.rtspRemoteIp = rtspRemoteIp;
         this.audioStream = audioStream;
+        this.audioSink = audioSink;
 
         receiverTasks =
         [
@@ -47,7 +53,8 @@ internal sealed class RtpUdpSession : IDisposable
             ["controlPort"] = GetLocalPort(controlClient),
             ["timingPort"] = GetLocalPort(timingClient),
             ["raopAudioConfigured"] = audioStream is not null,
-            ["raopDecryptReady"] = audioStream?.CanDecrypt
+            ["raopDecryptReady"] = audioStream?.CanDecrypt,
+            ["pcmAudioSink"] = audioSink?.Name
         }, sessionId, rtspRemoteIp);
     }
 
@@ -113,9 +120,10 @@ internal sealed class RtpUdpSession : IDisposable
                 }
 
                 packetCount++;
+                var audioResult = ProcessAudioPacket(channel, result.Buffer);
                 if (ShouldLogPacket(packetCount))
                 {
-                    LogPacket(channel, localPort, packetCount, result);
+                    LogPacket(channel, localPort, packetCount, result, audioResult);
                 }
             }
         }
@@ -165,7 +173,90 @@ internal sealed class RtpUdpSession : IDisposable
         }
     }
 
-    private void LogPacket(string channel, int? localPort, long packetCount, UdpReceiveResult result)
+    private RaopAudioProcessingResult? ProcessAudioPacket(string channel, byte[] packet)
+    {
+        if (channel != "data" || audioStream is null)
+        {
+            return null;
+        }
+
+        if (!RtpPacketHeader.TryParse(packet, out var header)
+            || !RtpPacketHeader.TryGetPayloadRange(packet, out _, out var payloadOffset, out var payloadLength))
+        {
+            return null;
+        }
+
+        if (header.PayloadType != audioStream.Format.PayloadType)
+        {
+            return new RaopAudioProcessingResult("payload_type_mismatch", null, null, null);
+        }
+
+        if (!audioStream.CanDecrypt)
+        {
+            return new RaopAudioProcessingResult(audioStream.DecryptUnavailableReason, null, null, null);
+        }
+
+        try
+        {
+            var diagnostics = audioStream.DecodePayload(packet.AsSpan(payloadOffset, payloadLength));
+            var playback = diagnostics.Pcm is { } decodedPcm ? WritePcmToSink(decodedPcm.Pcm, audioStream.Format) : null;
+            return new RaopAudioProcessingResult(null, null, diagnostics, playback);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        {
+            return new RaopAudioProcessingResult("decrypt_or_decode_failed", ex.Message, null, null);
+        }
+    }
+
+    private PcmAudioSinkWriteResult? WritePcmToSink(AlacPcmBuffer pcm, RaopAudioFormat format)
+    {
+        if (audioSink is null)
+        {
+            return null;
+        }
+
+        PcmAudioSinkWriteResult result;
+        try
+        {
+            result = audioSink.Write(pcm, format);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ObjectDisposedException)
+        {
+            result = new PcmAudioSinkWriteResult(
+                Accepted: false,
+                FramesSubmitted: 0,
+                BytesSubmitted: 0,
+                FramesDropped: pcm.SampleCount,
+                BytesDropped: pcm.InterleavedLittleEndianBytes.Length,
+                AvailableFrames: null,
+                PaddingFrames: null,
+                Error: ex.Message);
+        }
+
+        if (!result.Accepted || result.Error is not null || result.FramesDropped > 0)
+        {
+            var problemCount = Interlocked.Increment(ref playbackProblemCount);
+            if (ShouldLogPacket(problemCount))
+            {
+                logger.Log("warning", LogStages.Audio, "audio_playback_write_problem", new Dictionary<string, object?>
+                {
+                    ["sink"] = audioSink.Name,
+                    ["accepted"] = result.Accepted,
+                    ["framesSubmitted"] = result.FramesSubmitted,
+                    ["bytesSubmitted"] = result.BytesSubmitted,
+                    ["framesDropped"] = result.FramesDropped,
+                    ["bytesDropped"] = result.BytesDropped,
+                    ["availableFrames"] = result.AvailableFrames,
+                    ["paddingFrames"] = result.PaddingFrames,
+                    ["error"] = result.Error
+                }, sessionId, rtspRemoteIp);
+            }
+        }
+
+        return result;
+    }
+
+    private void LogPacket(string channel, int? localPort, long packetCount, UdpReceiveResult result, RaopAudioProcessingResult? audioResult)
     {
         var remoteEndpoint = result.RemoteEndPoint;
         var details = new Dictionary<string, object?>
@@ -198,7 +289,7 @@ internal sealed class RtpUdpSession : IDisposable
 
                 if (channel == "data" && audioStream is not null)
                 {
-                    AddRaopAudioDiagnostics(details, header, result.Buffer.AsSpan(payloadOffset, payloadLength));
+                    AddRaopAudioDiagnostics(details, header, audioResult);
                 }
             }
             else
@@ -214,7 +305,7 @@ internal sealed class RtpUdpSession : IDisposable
         logger.Log("information", LogStages.Rtp, "rtp_udp_packet", details, sessionId, remoteEndpoint.Address.ToString());
     }
 
-    private void AddRaopAudioDiagnostics(Dictionary<string, object?> details, RtpPacketHeader header, ReadOnlySpan<byte> payload)
+    private void AddRaopAudioDiagnostics(Dictionary<string, object?> details, RtpPacketHeader header, RaopAudioProcessingResult? audioResult)
     {
         if (audioStream is null)
         {
@@ -242,63 +333,92 @@ internal sealed class RtpUdpSession : IDisposable
             return;
         }
 
-        try
+        if (audioResult is null)
         {
-            var diagnostics = audioStream.DecodePayload(payload);
-            details["raopEncryptedBlockBytes"] = diagnostics.EncryptedBlockBytes;
-            details["raopTrailingPlainBytes"] = diagnostics.TrailingPlainBytes;
-            details["raopDecryptedFrameBytes"] = diagnostics.DecryptedFrameBytes;
-            details["alacFrameHeaderValid"] = diagnostics.AlacMetadata is not null;
-            if (diagnostics.AlacMetadata is { } metadata)
+            details["raopDecodeSkipped"] = "audio_processing_unavailable";
+            return;
+        }
+
+        if (audioResult.DecodeSkipped is not null)
+        {
+            details["raopDecodeSkipped"] = audioResult.DecodeSkipped;
+            details["raopDecodeError"] = audioResult.DecodeError;
+            return;
+        }
+
+        if (audioResult.Diagnostics is not { } diagnostics)
+        {
+            details["raopDecodeSkipped"] = "audio_diagnostics_unavailable";
+            return;
+        }
+
+        details["raopEncryptedBlockBytes"] = diagnostics.EncryptedBlockBytes;
+        details["raopTrailingPlainBytes"] = diagnostics.TrailingPlainBytes;
+        details["raopDecryptedFrameBytes"] = diagnostics.DecryptedFrameBytes;
+        details["alacFrameHeaderValid"] = diagnostics.AlacMetadata is not null;
+        if (diagnostics.AlacMetadata is { } metadata)
+        {
+            details["alacElementType"] = metadata.ElementType.ToString();
+            details["alacChannelCount"] = metadata.ChannelCount;
+            details["alacSampleCount"] = metadata.SampleCount;
+            details["alacPartialFrame"] = metadata.IsPartialFrame;
+            details["alacShiftedByteCount"] = metadata.ShiftedByteCount;
+            details["alacCompressed"] = metadata.IsCompressed;
+            details["alacInterlacingShift"] = metadata.InterlacingShift;
+            details["alacInterlacingLeftWeight"] = metadata.InterlacingLeftWeight;
+            details["alacPredictionType"] = metadata.PredictionType;
+            details["alacPredictionQuantization"] = metadata.PredictionQuantization;
+            details["alacRiceModifier"] = metadata.RiceModifier;
+            details["alacPredictorCoefficientCount"] = metadata.PredictorCoefficientCount;
+            details["alacHeaderBits"] = metadata.BitsConsumed;
+            details["pcmExpectedBytes"] = metadata.ExpectedPcmBytes;
+            details["pcmDecoded"] = diagnostics.Pcm is not null;
+            if (diagnostics.Pcm is { } decodedPcm)
             {
-                details["alacElementType"] = metadata.ElementType.ToString();
-                details["alacChannelCount"] = metadata.ChannelCount;
-                details["alacSampleCount"] = metadata.SampleCount;
-                details["alacPartialFrame"] = metadata.IsPartialFrame;
-                details["alacShiftedByteCount"] = metadata.ShiftedByteCount;
-                details["alacCompressed"] = metadata.IsCompressed;
-                details["alacInterlacingShift"] = metadata.InterlacingShift;
-                details["alacInterlacingLeftWeight"] = metadata.InterlacingLeftWeight;
-                details["alacPredictionType"] = metadata.PredictionType;
-                details["alacPredictionQuantization"] = metadata.PredictionQuantization;
-                details["alacRiceModifier"] = metadata.RiceModifier;
-                details["alacPredictorCoefficientCount"] = metadata.PredictorCoefficientCount;
-                details["alacHeaderBits"] = metadata.BitsConsumed;
-                details["pcmExpectedBytes"] = metadata.ExpectedPcmBytes;
-                details["pcmDecoded"] = diagnostics.Pcm is not null;
-                if (diagnostics.Pcm is { } decodedPcm)
-                {
-                    details["pcmBytes"] = decodedPcm.Pcm.InterleavedLittleEndianBytes.Length;
-                    details["pcmBitsPerSample"] = decodedPcm.Pcm.BitsPerSample;
-                    details["pcmBytesPerSample"] = decodedPcm.Pcm.BytesPerSample;
-                    details["pcmSampleCount"] = decodedPcm.Pcm.SampleCount;
-                    details["pcmChannelCount"] = decodedPcm.Pcm.ChannelCount;
-                    details["pcmInterleaved"] = decodedPcm.Pcm.IsInterleaved;
-                    details["pcmLittleEndian"] = decodedPcm.Pcm.IsLittleEndian;
-                    details["pcmDecodeBits"] = decodedPcm.BitsConsumed;
-                    details["pcmChannelMinimumSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.MinimumSample).ToArray();
-                    details["pcmChannelMaximumSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.MaximumSample).ToArray();
-                    details["pcmChannelPeakAbsoluteSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.PeakAbsoluteSample).ToArray();
-                    details["pcmChannelMeanSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.MeanSample).ToArray();
-                    details["pcmChannelZeroSampleCounts"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.ZeroSampleCount).ToArray();
-                    details["pcmChannelFirstSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.FirstSample).ToArray();
-                    details["pcmChannelLastSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.LastSample).ToArray();
-                }
-                else
-                {
-                    details["pcmDecodeError"] = diagnostics.PcmError;
-                }
+                details["pcmBytes"] = decodedPcm.Pcm.InterleavedLittleEndianBytes.Length;
+                details["pcmBitsPerSample"] = decodedPcm.Pcm.BitsPerSample;
+                details["pcmBytesPerSample"] = decodedPcm.Pcm.BytesPerSample;
+                details["pcmSampleCount"] = decodedPcm.Pcm.SampleCount;
+                details["pcmChannelCount"] = decodedPcm.Pcm.ChannelCount;
+                details["pcmInterleaved"] = decodedPcm.Pcm.IsInterleaved;
+                details["pcmLittleEndian"] = decodedPcm.Pcm.IsLittleEndian;
+                details["pcmDecodeBits"] = decodedPcm.BitsConsumed;
+                details["pcmChannelMinimumSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.MinimumSample).ToArray();
+                details["pcmChannelMaximumSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.MaximumSample).ToArray();
+                details["pcmChannelPeakAbsoluteSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.PeakAbsoluteSample).ToArray();
+                details["pcmChannelMeanSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.MeanSample).ToArray();
+                details["pcmChannelZeroSampleCounts"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.ZeroSampleCount).ToArray();
+                details["pcmChannelFirstSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.FirstSample).ToArray();
+                details["pcmChannelLastSamples"] = decodedPcm.Pcm.ChannelStatistics.Select(static s => s.LastSample).ToArray();
+                AddPlaybackDiagnostics(details, audioResult.Playback);
             }
             else
             {
-                details["alacFrameHeaderError"] = diagnostics.AlacError;
+                details["pcmDecodeError"] = diagnostics.PcmError;
             }
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        else
         {
-            details["raopDecodeSkipped"] = "decrypt_or_decode_failed";
-            details["raopDecodeError"] = ex.Message;
+            details["alacFrameHeaderError"] = diagnostics.AlacError;
         }
+    }
+
+    private static void AddPlaybackDiagnostics(Dictionary<string, object?> details, PcmAudioSinkWriteResult? playback)
+    {
+        details["pcmPlaybackEnabled"] = playback is not null;
+        if (playback is null)
+        {
+            return;
+        }
+
+        details["pcmPlaybackAccepted"] = playback.Accepted;
+        details["pcmPlaybackFramesSubmitted"] = playback.FramesSubmitted;
+        details["pcmPlaybackBytesSubmitted"] = playback.BytesSubmitted;
+        details["pcmPlaybackFramesDropped"] = playback.FramesDropped;
+        details["pcmPlaybackBytesDropped"] = playback.BytesDropped;
+        details["pcmPlaybackAvailableFrames"] = playback.AvailableFrames;
+        details["pcmPlaybackPaddingFrames"] = playback.PaddingFrames;
+        details["pcmPlaybackError"] = playback.Error;
     }
 
     private static bool ShouldLogPacket(long packetCount)
@@ -317,4 +437,10 @@ internal sealed class RtpUdpSession : IDisposable
             return null;
         }
     }
+
+    private sealed record RaopAudioProcessingResult(
+        string? DecodeSkipped,
+        string? DecodeError,
+        RaopAudioPacketDiagnostics? Diagnostics,
+        PcmAudioSinkWriteResult? Playback);
 }

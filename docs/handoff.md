@@ -45,22 +45,61 @@ Week 3 PCM diagnostic implementation is complete in code and automated tests:
 - Automated coverage includes mono/stereo uncompressed frames, mono/stereo compressed zero frames, stereo compressed nonzero residuals, stereo decorrelation/unmix, RTP AES/ALAC-to-PCM diagnostics, and a synthetic PASS path for the PCM log summarizer.
 - A live iPhone run on 2026-07-05 20:33 reached PCM diagnostics and exposed sparse compressed Rice bit drift; the decoder was corrected and a `k=2` extra-bit regression test was added.
 - A follow-up live iPhone run on 2026-07-05 21:10 passed after one playback, two track changes, and one pause.
-- WASAPI playback has not been added yet.
+- Week 4 WASAPI playback plumbing has started:
+  - Core now exposes `IPcmAudioSink`.
+  - RTP data packets decode the trusted PCM path on every data packet and write decoded PCM to the sink when configured.
+  - Existing sampled PCM diagnostics remain enabled.
+  - Playback write diagnostics are logged separately with `pcmPlayback*` fields and `audio_playback_write_problem`.
+  - The PoC configures a Windows WASAPI shared-mode default render sink.
+  - Manual iPhone output-device playback validation passed on 2026-07-05 22:16.
+  - Manual 30-minute iPhone playback run on 2026-07-05 22:31 passed by user judgment and stopped at the configured `-RunSeconds 1800` timeout.
+  - Follow-up WASAPI buffering/startup smoothing was implemented; the user reported no perceived startup stutter in follow-up testing on 2026-07-05.
+- Week 5 lifecycle validation passed on 2026-07-06 with 3 inferred reconnect cycles, 4 inferred pause/resume cycles, 0 sampled PCM/ALAC/playback/RTSP/RTP failures, and user-reported smooth playback.
+- P1-W1 tray host foundation is implemented:
+  - `WinAirReceiver.Windows` now runs as a tray application instead of a template form.
+  - The tray app persists settings at `%APPDATA%\WinAirReceiver\settings.json`.
+  - The default configuration/log directory is `%APPDATA%\WinAirReceiver`.
+  - First run allows selecting the data folder; the tray menu can also change it later.
+  - The tray menu supports start/stop receiver, open data folder, open current log, select/change local RAOP key file, and exit.
+  - `WasapiSharedAudioSink` moved into Core `WinAirReceiver.Audio` so PoC and Windows host share the same WASAPI implementation.
+- P1-W2 user settings and output-device control is implemented in code:
+  - The tray menu can edit the advertised receiver name and restarts the receiver when needed.
+  - Core can enumerate active WASAPI render devices with friendly names and detect the current default render endpoint.
+  - The tray menu can follow the Windows default output device or pin playback to a selected active output device.
+  - `WasapiSharedAudioSink` accepts output-device options, periodically detects default-device changes, and releases/reinitializes after WASAPI write failures so playback can recover after output-device disconnect/reconnect.
+  - P1-W2 is build/test validated, but tray UI interaction and real output-device switching still need manual validation.
 
 Key implementation files:
 - src/WinAirReceiver.Core/Mdns/MdnsPublisher.cs
 - src/WinAirReceiver.Core/Rtsp/RtspServer.cs
 - src/WinAirReceiver.Core/Alac/*
+- src/WinAirReceiver.Core/Audio/IPcmAudioSink.cs
+- src/WinAirReceiver.Core/Audio/WasapiSharedAudioSink.cs
+- src/WinAirReceiver.Core/Audio/WasapiAudioDeviceEnumerator.cs
+- src/WinAirReceiver.Core/Audio/WasapiSharedAudioSinkOptions.cs
 - src/WinAirReceiver.Core/Raop/*
 - src/WinAirReceiver.Core/Rtp/RtpPacketHeader.cs
 - src/WinAirReceiver.Core/Rtp/RtpUdpSession.cs
 - src/WinAirReceiver.Poc/Program.cs
+- src/WinAirReceiver.Windows/Program.cs
+- src/WinAirReceiver.Windows/TrayApplicationContext.cs
+- src/WinAirReceiver.Windows/ReceiverHost.cs
+- src/WinAirReceiver.Windows/TextInputDialog.cs
+- src/WinAirReceiver.Windows/WindowsReceiverSettings.cs
+- src/WinAirReceiver.Windows/WindowsReceiverSettingsStore.cs
+- src/WinAirReceiver.Windows/WindowsStructuredLogger.cs
+- scripts/week5-test.cmd
+- scripts/week5-summarize-lifecycle-logs.cmd
 - tests/WinAirReceiver.Core.Tests/ParserSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/RtspIntegrationSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/AlacTestFrames.cs
 - docs/week1-status.md
 - docs/week2-status.md
 - docs/week3-status.md
+- docs/week4-status.md
+- docs/week5-status.md
+- docs/p1-week1-status.md
+- docs/p1-week2-status.md
 - docs/roadmap.md
 
 Validation already run:
@@ -73,6 +112,25 @@ Validation already run:
 - .\scripts\week3-test.ps1 -Interface 192.168.50.194 -RtspPort 5000 -ConfigDir .\logs\week3-port-check -RunSeconds 1 -SkipBuild -SkipSummary correctly reported existing `WinAirReceiver.Poc` PID 21344 on port 5000.
 - .\scripts\week3-summarizer-smoke.ps1
 - .\scripts\week3-summarizer-smoke.ps1 after the Rice bit-drift fix
+- .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj
+- .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- .\.dotnet\dotnet.exe build .\WinAirReceiver.sln -p:OutDir="G:\git repositories\WinAirReceiver\artifacts\solution-wasapi-verify\"
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-buffering-verify\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w1-verify\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c scripts\week5-lifecycle-smoke.cmd
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w2-verify\
+- cmd /c scripts\week5-lifecycle-smoke.cmd
+- cmd /c scripts\week5-test.cmd -Interface 127.0.0.1 -RtspPort 5062 -ConfigDir .\logs\week5-script-smoke -RunSeconds 1 -SkipBuild -SkipSummary -StopExisting
+- cmd /c scripts\week5-summarize-lifecycle-logs.cmd -LogDir .\logs\week5-lifecycle
+- .\scripts\week3-test.ps1 -Interface 127.0.0.1 -RtspPort 5057 -ConfigDir .\logs\week4-wasapi-smoke -RunSeconds 1 -SkipSummary
 - manual iPhone RTP reception test passed
 - manual iPhone AES/ALAC diagnostic test passed
 - manual iPhone PCM diagnostic test passed after the compressed Rice fix
@@ -93,6 +151,15 @@ Important constraints:
 
 Important current boundary:
 - The roadmap item "AES and ALAC pipeline produces PCM buffers" is implemented and covered by automated smoke tests.
+- WASAPI shared-mode playback to the default Windows output device is manually validated and the roadmap item is marked complete.
+- Playback stability item is complete based on the accepted 30-minute run. The 2026-07-05 22:31 run reached PCM summarizer PASS with 2259 sampled RTP data packets, 0 `pcmDecodeError`, 0 `alacFrameHeaderError`, no RTSP/RTP receiver failures, and stopped because `-RunSeconds 1800` elapsed.
+- The previous WASAPI startup/burst buffering issue has been addressed in code and user follow-up testing reported no perceived startup stutter.
+- P1-W1 and P1-W2 are implemented in code. P1-W2 tray UI interaction and real output-device switching/disconnect recovery still need manual validation.
+- Week 5 lifecycle validation passed:
+  - command: `scripts\week5-test.cmd -Interface 192.168.50.194 -ConfigDir .\logs\week5-lifecycle -RunSeconds 600 -StopExisting`
+  - log: `logs\week5-lifecycle\winaireceiver-poc-20260706-000850.jsonl`
+  - summary: 4 RTSP client connections/disconnects, 4 RAOP decrypt-ready sessions, 220 sampled decoded PCM packets, 220 sampled playback accepted packets, 0 PCM decode errors, 0 ALAC header errors, 0 playback write problems, 0 RTSP/RTP failures, 3 inferred reconnect cycles, 4 inferred pause/resume cycles
+  - user-observed result: playback felt smooth
 - Live iPhone PCM validation passed for the fixed decoder. The sampled data packets confirmed stable `pcmDecoded=true`, `pcmBytes=1408`, `pcmSampleCount=352`, `pcmChannelCount=2`, no `pcmDecodeError`, no `alacFrameHeaderError`, non-silent audio frames, and pause/silence all-zero frames.
 - The old PoC process may still be running from the previous manual test and may need to be stopped/restarted before full solution build or a new manual run.
 - Manual run at 2026-07-05 20:10 using `scripts\week3-test.cmd -Interface 192.168.50.194 -ConfigDir .\logs\pcm-manual -RunSeconds 90 -StopExisting` did not reach RTSP:
@@ -136,5 +203,5 @@ Important current boundary:
   - silent PCM packets: 18
   - interpretation: Week 3 live PCM diagnostics are complete; the fixed decoder handled playback, two track changes, pause/silence, AES decrypt, ALAC headers, and PCM reconstruction without sampled decode errors.
 
-Next task: start the next milestone, WASAPI shared-mode playback from the trusted PCM buffer path. Keep PCM diagnostics enabled while adding playback so output-device issues stay distinguishable from RTP/AES/ALAC/PCM decode issues.
+Next task: start P1-W3 by adding diagnostics/log export/troubleshooting UI to the tray host, then run manual tray-host iPhone lifecycle and output-device validation.
 ```

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using WinAirReceiver.Audio;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Mdns;
 using WinAirReceiver.Network;
@@ -10,6 +11,7 @@ using WinAirReceiver.Rtsp;
 
 BcryptAppleChallengeResponder? appleChallengeResponder = null;
 BcryptRaopAesKeyDecryptor? aesKeyDecryptor = null;
+IPcmAudioSink? audioSink = null;
 
 try
 {
@@ -68,6 +70,23 @@ try
         });
     }
 
+    if (OperatingSystem.IsWindows())
+    {
+        audioSink = new WasapiSharedAudioSink(logger);
+        logger.Log("information", LogStages.Startup, "audio_playback_sink_configured", new Dictionary<string, object?>
+        {
+            ["sink"] = audioSink.Name,
+            ["mode"] = "wasapi_shared_default_render"
+        });
+    }
+    else
+    {
+        logger.Log("warning", LogStages.Startup, "audio_playback_sink_unavailable", new Dictionary<string, object?>
+        {
+            ["reason"] = "wasapi_requires_windows"
+        });
+    }
+
     logger.Log("information", LogStages.Startup, "poc_startup", new Dictionary<string, object?>
     {
         ["receiverName"] = options.ReceiverName,
@@ -79,11 +98,12 @@ try
         ["instanceName"] = mdnsProfile.InstanceName,
         ["hostName"] = mdnsProfile.HostFullName,
         ["appleChallengeResponder"] = appleChallengeResponder is not null,
-        ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null
+        ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
+        ["pcmAudioSink"] = audioSink?.Name
     });
 
     await using var mdnsPublisher = new MdnsPublisher(mdnsProfile, logger);
-    var rtspServer = new RtspServer(localAddress, options.RtspPort, logger, appleChallengeResponder, aesKeyDecryptor);
+    var rtspServer = new RtspServer(localAddress, options.RtspPort, logger, appleChallengeResponder, aesKeyDecryptor, audioSink);
 
     logger.Log("information", LogStages.Startup, "poc_running", new Dictionary<string, object?>
     {
@@ -112,6 +132,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 }
 finally
 {
+    audioSink?.Dispose();
     appleChallengeResponder?.Dispose();
     aesKeyDecryptor?.Dispose();
 }

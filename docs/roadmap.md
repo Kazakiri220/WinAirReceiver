@@ -7,23 +7,38 @@
 - [x] RTSP/RAOP handshake succeeds.
 - [x] RTP packets are received.
 - [x] AES and ALAC pipeline produces PCM buffers.
-- [ ] WASAPI plays to the default Windows output device.
-- [ ] Playback remains stable for 10 minutes.
-- [ ] Pause, resume, disconnect, and reconnect each pass at least three times.
+- [x] WASAPI plays to the default Windows output device.
+- [x] Playback remains stable for 10 minutes.
+- [x] Pause, resume, disconnect, and reconnect each pass at least three times.
 - [x] JSONL logs identify the failing stage when something breaks.
 
 ## P1: First Usable Release
 
-- Tray application.
-- First-run configuration/log directory selection, default `%APPDATA%\WinAirReceiver`.
-- Receiver name setting.
-- Output device selection.
-- Follow default output device.
-- Device disconnect/reconnect handling.
-- Start/stop receiver action.
-- Diagnostics view and log export.
-- Basic network/firewall troubleshooting hints.
-- Self-contained single-file release exe.
+### P1-W1: Tray Host and App Data Foundation
+
+- [x] Tray application shell.
+- [x] First-run configuration/log directory selection, default `%APPDATA%\WinAirReceiver`.
+- [x] Start/stop receiver action.
+- [x] Persist basic Windows host settings in `%APPDATA%\WinAirReceiver\settings.json`.
+- [x] Select a local RAOP key file without logging key material.
+
+### P1-W2: User Settings and Output Device Control
+
+- [x] Receiver name setting.
+- [x] Output device selection.
+- [x] Follow default output device.
+- [x] Device disconnect/reconnect handling.
+
+### P1-W3: Diagnostics and Troubleshooting
+
+- [ ] Diagnostics view and log export.
+- [ ] Basic network/firewall troubleshooting hints.
+- [ ] Manual tray-host iPhone lifecycle validation.
+
+### P1-W4: Release Packaging
+
+- [ ] Self-contained single-file release exe.
+- [ ] Release smoke test from the published executable path.
 
 ## P2: Playback Experience
 

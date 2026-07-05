@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using WinAirReceiver.Audio;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Sdp;
@@ -17,16 +18,24 @@ public sealed class RtspServer
     private readonly IStructuredLogger logger;
     private readonly IAppleChallengeResponder? challengeResponder;
     private readonly IRaopAesKeyDecryptor? aesKeyDecryptor;
+    private readonly IPcmAudioSink? audioSink;
     private readonly object activeSessionLock = new();
     private RtspSessionState? activeSession;
 
-    public RtspServer(IPAddress localAddress, int port, IStructuredLogger logger, IAppleChallengeResponder? challengeResponder = null, IRaopAesKeyDecryptor? aesKeyDecryptor = null)
+    public RtspServer(
+        IPAddress localAddress,
+        int port,
+        IStructuredLogger logger,
+        IAppleChallengeResponder? challengeResponder = null,
+        IRaopAesKeyDecryptor? aesKeyDecryptor = null,
+        IPcmAudioSink? audioSink = null)
     {
         this.localAddress = localAddress;
         this.port = port;
         this.logger = logger;
         this.challengeResponder = challengeResponder;
         this.aesKeyDecryptor = aesKeyDecryptor;
+        this.audioSink = audioSink;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -40,7 +49,8 @@ public sealed class RtspServer
                 ["address"] = localAddress.ToString(),
                 ["port"] = port,
                 ["appleChallengeResponder"] = challengeResponder is not null,
-                ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null
+                ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
+                ["pcmAudioSink"] = audioSink?.Name
         });
 
         try
@@ -77,7 +87,7 @@ public sealed class RtspServer
         var remoteIp = remoteEndPoint?.Address.ToString();
         using (client)
         using (var stream = client.GetStream())
-        using (var session = new RtspSessionState(localAddress))
+        using (var session = new RtspSessionState(localAddress, audioSink))
         {
             logger.Log("information", LogStages.Session, "client_connected", new Dictionary<string, object?>
             {
@@ -130,6 +140,11 @@ public sealed class RtspServer
                 }, session.SessionId, remoteIp);
             }
 
+            if (!closeAfterResponse)
+            {
+                ResetAudioSink("disconnect", session, remoteIp);
+            }
+
             logger.Log("information", LogStages.Session, "client_disconnected", sessionId: session.SessionId, remoteIp: remoteIp);
             ClearActiveSession(session);
         }
@@ -146,6 +161,7 @@ public sealed class RtspServer
                     ["oldSessionId"] = activeSession.SessionId,
                     ["newSessionId"] = session.SessionId
                 }, session.SessionId, remoteIp);
+                ResetAudioSink("session_replaced", activeSession, remoteIp);
                 activeSession.Dispose();
             }
 
@@ -174,10 +190,10 @@ public sealed class RtspServer
             "OPTIONS" => HandleOptions(request, session, remoteIp),
             "ANNOUNCE" => HandleAnnounce(request, session, remoteIp),
             "SETUP" => HandleSetup(request, session, remoteIp),
-            "RECORD" => RtspResponse.Ok(new Dictionary<string, string> { ["Audio-Latency"] = "6174" }),
-            "PAUSE" => RtspResponse.Ok(),
-            "FLUSH" => RtspResponse.Ok(new Dictionary<string, string> { ["RTP-Info"] = "rtptime=0" }),
-            "TEARDOWN" => HandleTeardown(out closeAfterResponse),
+            "RECORD" => HandleRecord(session, remoteIp),
+            "PAUSE" => HandlePause(session, remoteIp),
+            "FLUSH" => HandleFlush(session, remoteIp),
+            "TEARDOWN" => HandleTeardown(session, remoteIp, out closeAfterResponse),
             "GET_PARAMETER" => RtspResponse.Ok(),
             "SET_PARAMETER" => RtspResponse.Ok(),
             _ => RtspResponse.NotImplemented()
@@ -354,9 +370,55 @@ public sealed class RtspServer
         });
     }
 
-    private RtspResponse HandleTeardown(out bool closeAfterResponse)
+    private RtspResponse HandleRecord(RtspSessionState session, string? remoteIp)
     {
+        ResetAudioSink("record", session, remoteIp);
+        return RtspResponse.Ok(new Dictionary<string, string> { ["Audio-Latency"] = "6174" });
+    }
+
+    private RtspResponse HandlePause(RtspSessionState session, string? remoteIp)
+    {
+        ResetAudioSink("pause", session, remoteIp);
+        return RtspResponse.Ok();
+    }
+
+    private RtspResponse HandleFlush(RtspSessionState session, string? remoteIp)
+    {
+        ResetAudioSink("flush", session, remoteIp);
+        return RtspResponse.Ok(new Dictionary<string, string> { ["RTP-Info"] = "rtptime=0" });
+    }
+
+    private RtspResponse HandleTeardown(RtspSessionState session, string? remoteIp, out bool closeAfterResponse)
+    {
+        ResetAudioSink("teardown", session, remoteIp);
         closeAfterResponse = true;
         return RtspResponse.Ok(new Dictionary<string, string> { ["Connection"] = "close" });
+    }
+
+    private void ResetAudioSink(string reason, RtspSessionState session, string? remoteIp)
+    {
+        if (audioSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            audioSink.Reset();
+            logger.Log("information", LogStages.Audio, "audio_playback_reset", new Dictionary<string, object?>
+            {
+                ["sink"] = audioSink.Name,
+                ["reason"] = reason
+            }, session.SessionId, remoteIp);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            logger.Log("warning", LogStages.Audio, "audio_playback_reset_failed", new Dictionary<string, object?>
+            {
+                ["sink"] = audioSink.Name,
+                ["reason"] = reason,
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
     }
 }
