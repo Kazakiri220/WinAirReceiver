@@ -6,9 +6,12 @@ var tests = new (string Name, Func<Task<bool>> Run)[]
 {
     ("architecture defaults", () => Task.FromResult(ArchitectureSmokeTests.DefaultsAreDefined())),
     ("RTSP parser", () => Task.FromResult(ParserSmokeTests.ParsesRtspRequest())),
+    ("RTSP binary body parser", () => Task.FromResult(ParserSmokeTests.PreservesRtspRequestBodyBytes())),
     ("SDP parser", () => Task.FromResult(ParserSmokeTests.ParsesSdpAttributes())),
     ("RTP header parser", () => Task.FromResult(ParserSmokeTests.ParsesRtpHeader())),
     ("RTP payload range parser", () => Task.FromResult(ParserSmokeTests.ExtractsRtpPayloadRange())),
+    ("DMAP metadata parser", () => Task.FromResult(ParserSmokeTests.ParsesDmapTaggedMetadata())),
+    ("DMAP malformed metadata parser", () => Task.FromResult(ParserSmokeTests.RejectsMalformedDmapTaggedMetadata())),
     ("RAOP AES packet decryptor", () => Task.FromResult(ParserSmokeTests.DecryptsRaopAesBlocksAndPreservesTrailingBytes())),
     ("RAOP AES session key decryptor", () => Task.FromResult(ParserSmokeTests.DecryptsRaopAesSessionKeyFromBcryptPrivateBlob())),
     ("ALAC frame metadata parser", () => Task.FromResult(ParserSmokeTests.ParsesAlacFrameHeaderMetadata())),
@@ -27,7 +30,11 @@ var tests = new (string Name, Func<Task<bool>> Run)[]
     ("RTP PCM diagnostics", RtspIntegrationSmokeTests.LogsPcmDiagnosticsFromRtpDataAsync),
     ("RTP PCM audio sink", RtspIntegrationSmokeTests.WritesDecodedPcmToAudioSinkAndKeepsDiagnosticsAsync),
     ("RTSP playback lifecycle resets", RtspIntegrationSmokeTests.ResetsAudioSinkAcrossRtspLifecycleAsync),
-    ("RTSP active session replacement reset", RtspIntegrationSmokeTests.ResetsAudioSinkWhenActiveSessionIsReplacedAsync)
+    ("RTSP active session replacement reset", RtspIntegrationSmokeTests.ResetsAudioSinkWhenActiveSessionIsReplacedAsync),
+    ("RTSP ignores non-playback probe sessions", RtspIntegrationSmokeTests.DoesNotReplaceActiveSessionForOptionsOnlyConnectionsAsync),
+    ("RTSP retained playback volume", RtspIntegrationSmokeTests.ReappliesRetainedPlaybackVolumeAcrossReconnectAsync),
+    ("RTSP now playing SET_PARAMETER", RtspIntegrationSmokeTests.HandlesNowPlayingSetParametersAsync),
+    ("RTSP unsupported now playing metadata", RtspIntegrationSmokeTests.LogsUnsupportedNowPlayingMetadataAsync)
 };
 
 var failed = 0;

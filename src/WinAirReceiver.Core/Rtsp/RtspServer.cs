@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Diagnostics;
+using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Sdp;
 
@@ -19,8 +21,13 @@ public sealed class RtspServer
     private readonly IAppleChallengeResponder? challengeResponder;
     private readonly IRaopAesKeyDecryptor? aesKeyDecryptor;
     private readonly IPcmAudioSink? audioSink;
+    private readonly INowPlayingSink? nowPlayingSink;
     private readonly object activeSessionLock = new();
+    private readonly object playbackVolumeLock = new();
     private RtspSessionState? activeSession;
+    private double retainedPlaybackLinearGain = 1.0;
+    private bool retainedPlaybackMuted;
+    private bool hasRetainedPlaybackVolume;
 
     public RtspServer(
         IPAddress localAddress,
@@ -28,7 +35,8 @@ public sealed class RtspServer
         IStructuredLogger logger,
         IAppleChallengeResponder? challengeResponder = null,
         IRaopAesKeyDecryptor? aesKeyDecryptor = null,
-        IPcmAudioSink? audioSink = null)
+        IPcmAudioSink? audioSink = null,
+        INowPlayingSink? nowPlayingSink = null)
     {
         this.localAddress = localAddress;
         this.port = port;
@@ -36,6 +44,7 @@ public sealed class RtspServer
         this.challengeResponder = challengeResponder;
         this.aesKeyDecryptor = aesKeyDecryptor;
         this.audioSink = audioSink;
+        this.nowPlayingSink = nowPlayingSink;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -50,7 +59,8 @@ public sealed class RtspServer
                 ["port"] = port,
                 ["appleChallengeResponder"] = challengeResponder is not null,
                 ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
-                ["pcmAudioSink"] = audioSink?.Name
+                ["pcmAudioSink"] = audioSink?.Name,
+                ["nowPlayingSink"] = nowPlayingSink is not null
         });
 
         try
@@ -94,8 +104,6 @@ public sealed class RtspServer
                 ["remote"] = remoteEndPoint?.ToString()
             }, session.SessionId, remoteIp);
 
-            ReplaceActiveSession(session, remoteIp);
-
             var closeAfterResponse = false;
             while (!cancellationToken.IsCancellationRequested && !closeAfterResponse)
             {
@@ -122,7 +130,8 @@ public sealed class RtspServer
                     ["method"] = request.Method,
                     ["uri"] = request.RequestUri,
                     ["cseq"] = request.GetHeader("CSeq"),
-                    ["contentLength"] = request.Body.Length,
+                    ["contentLength"] = request.BodyBytes.Length,
+                    ["contentType"] = request.GetHeader("Content-Type"),
                     ["headerNames"] = request.Headers.Keys.OrderBy(static h => h, StringComparer.OrdinalIgnoreCase).ToArray(),
                     ["hasAppleChallenge"] = request.GetHeader("Apple-Challenge") is not null
                 }, session.SessionId, remoteIp);
@@ -140,13 +149,15 @@ public sealed class RtspServer
                 }, session.SessionId, remoteIp);
             }
 
-            if (!closeAfterResponse)
+            var wasActiveSession = ClearActiveSession(session);
+            if (!closeAfterResponse && wasActiveSession)
             {
                 ResetAudioSink("disconnect", session, remoteIp);
+                ResetNowPlaying("disconnect", session, remoteIp);
+                ResetPlaybackVolume("disconnect", session, remoteIp);
             }
 
             logger.Log("information", LogStages.Session, "client_disconnected", sessionId: session.SessionId, remoteIp: remoteIp);
-            ClearActiveSession(session);
         }
     }
 
@@ -154,6 +165,11 @@ public sealed class RtspServer
     {
         lock (activeSessionLock)
         {
+            if (ReferenceEquals(activeSession, session))
+            {
+                return;
+            }
+
             if (activeSession is not null)
             {
                 logger.Log("information", LogStages.Session, "active_session_replaced", new Dictionary<string, object?>
@@ -162,6 +178,8 @@ public sealed class RtspServer
                     ["newSessionId"] = session.SessionId
                 }, session.SessionId, remoteIp);
                 ResetAudioSink("session_replaced", activeSession, remoteIp);
+                ResetNowPlaying("session_replaced", activeSession, remoteIp);
+                ResetPlaybackVolume("session_replaced", activeSession, remoteIp);
                 activeSession.Dispose();
             }
 
@@ -169,14 +187,25 @@ public sealed class RtspServer
         }
     }
 
-    private void ClearActiveSession(RtspSessionState session)
+    private bool ClearActiveSession(RtspSessionState session)
     {
         lock (activeSessionLock)
         {
             if (ReferenceEquals(activeSession, session))
             {
                 activeSession = null;
+                return true;
             }
+        }
+
+        return false;
+    }
+
+    private bool IsActiveSession(RtspSessionState session)
+    {
+        lock (activeSessionLock)
+        {
+            return ReferenceEquals(activeSession, session);
         }
     }
 
@@ -195,7 +224,7 @@ public sealed class RtspServer
             "FLUSH" => HandleFlush(session, remoteIp),
             "TEARDOWN" => HandleTeardown(session, remoteIp, out closeAfterResponse),
             "GET_PARAMETER" => RtspResponse.Ok(),
-            "SET_PARAMETER" => RtspResponse.Ok(),
+            "SET_PARAMETER" => HandleSetParameter(request, session, remoteIp),
             _ => RtspResponse.NotImplemented()
         };
     }
@@ -344,6 +373,325 @@ public sealed class RtspServer
         return audioStream;
     }
 
+    private RtspResponse HandleSetParameter(RtspRequest request, RtspSessionState session, string? remoteIp)
+    {
+        var contentType = NormalizeContentType(request.GetHeader("Content-Type"));
+        if (IsTextParameters(contentType, request.Body))
+        {
+            HandleTextParameters(request, session, remoteIp);
+        }
+        else if (string.Equals(contentType, "application/x-dmap-tagged", StringComparison.Ordinal))
+        {
+            HandleDmapTaggedMetadata(request, session, remoteIp);
+        }
+        else if (contentType.StartsWith("image/", StringComparison.Ordinal))
+        {
+            HandleArtworkParameter(request, contentType, session, remoteIp);
+        }
+        else
+        {
+            logger.Log("information", LogStages.Playback, "now_playing_parameter_ignored", new Dictionary<string, object?>
+            {
+                ["contentType"] = contentType.Length == 0 ? null : contentType,
+                ["bytes"] = request.BodyBytes.Length
+            }, session.SessionId, remoteIp);
+        }
+
+        return RtspResponse.Ok();
+    }
+
+    private void HandleTextParameters(RtspRequest request, RtspSessionState session, string? remoteIp)
+    {
+        var parameters = TextParametersParser.Parse(request.Body);
+        if (TryCreateVolume(parameters, out var volume))
+        {
+            var linearGain = ConvertVolumeToLinearGain(volume);
+            RetainPlaybackVolume(linearGain, volume.Muted == true);
+            SetPlaybackVolume(linearGain, volume.Muted == true, session, remoteIp);
+            UpdateNowPlayingSink(sink => sink.UpdateVolume(volume), "volume", session, remoteIp);
+            logger.Log("information", LogStages.Playback, "now_playing_volume", new Dictionary<string, object?>
+            {
+                ["volumeDb"] = volume.Decibels,
+                ["muted"] = volume.Muted,
+                ["linearGain"] = linearGain
+            }, session.SessionId, remoteIp);
+        }
+
+        if (TryCreateProgress(parameters, session, out var progress))
+        {
+            UpdateNowPlayingSink(sink => sink.UpdateProgress(progress), "progress", session, remoteIp);
+            logger.Log("information", LogStages.Playback, "now_playing_progress", new Dictionary<string, object?>
+            {
+                ["startRtpTime"] = progress.StartRtpTime,
+                ["currentRtpTime"] = progress.CurrentRtpTime,
+                ["endRtpTime"] = progress.EndRtpTime,
+                ["sampleRate"] = progress.SampleRate,
+                ["positionSeconds"] = progress.Position.TotalSeconds,
+                ["durationSeconds"] = progress.Duration.TotalSeconds
+            }, session.SessionId, remoteIp);
+        }
+    }
+
+    private void HandleDmapTaggedMetadata(RtspRequest request, RtspSessionState session, string? remoteIp)
+    {
+        if (!DmapTaggedMetadataParser.TryParse(request.BodyBytes, out var metadata, out var tagCount, out var error))
+        {
+            logger.Log("warning", LogStages.Playback, "now_playing_metadata_parse_failed", new Dictionary<string, object?>
+            {
+                ["bytes"] = request.BodyBytes.Length,
+                ["message"] = error
+            }, session.SessionId, remoteIp);
+            return;
+        }
+
+        if (!HasMetadataFields(metadata))
+        {
+            logger.Log("information", LogStages.Playback, "now_playing_metadata_empty", new Dictionary<string, object?>
+            {
+                ["bytes"] = request.BodyBytes.Length,
+                ["dmapTagCount"] = tagCount
+            }, session.SessionId, remoteIp);
+            return;
+        }
+
+        UpdateNowPlayingSink(sink => sink.UpdateMetadata(metadata), "metadata", session, remoteIp);
+        logger.Log("information", LogStages.Playback, "now_playing_metadata", new Dictionary<string, object?>
+        {
+            ["title"] = metadata.Title,
+            ["artist"] = metadata.Artist,
+            ["album"] = metadata.Album,
+            ["genre"] = metadata.Genre,
+            ["composer"] = metadata.Composer,
+            ["dmapTagCount"] = tagCount
+        }, session.SessionId, remoteIp);
+    }
+
+    private void HandleArtworkParameter(RtspRequest request, string contentType, RtspSessionState session, string? remoteIp)
+    {
+        var artworkBytes = request.BodyBytes.ToArray();
+        UpdateNowPlayingSink(sink => sink.UpdateArtwork(contentType, artworkBytes), "artwork", session, remoteIp);
+        logger.Log("information", LogStages.Playback, "now_playing_artwork", new Dictionary<string, object?>
+        {
+            ["mimeType"] = contentType,
+            ["bytes"] = artworkBytes.Length
+        }, session.SessionId, remoteIp);
+    }
+
+    private static bool HasMetadataFields(NowPlayingMetadata metadata)
+    {
+        return !string.IsNullOrWhiteSpace(metadata.Title)
+            || !string.IsNullOrWhiteSpace(metadata.Artist)
+            || !string.IsNullOrWhiteSpace(metadata.Album)
+            || !string.IsNullOrWhiteSpace(metadata.Genre)
+            || !string.IsNullOrWhiteSpace(metadata.Composer);
+    }
+
+    private static string NormalizeContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return string.Empty;
+        }
+
+        var semicolon = contentType.IndexOf(';');
+        var value = semicolon >= 0 ? contentType[..semicolon] : contentType;
+        return value.Trim().ToLowerInvariant();
+    }
+
+    private static bool IsTextParameters(string contentType, string body)
+    {
+        return string.Equals(contentType, "text/parameters", StringComparison.Ordinal)
+            || (contentType.Length == 0
+                && (body.Contains("volume:", StringComparison.OrdinalIgnoreCase)
+                    || body.Contains("progress:", StringComparison.OrdinalIgnoreCase)
+                    || body.Contains("mute:", StringComparison.OrdinalIgnoreCase)
+                    || body.Contains("muted:", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static bool TryCreateVolume(IReadOnlyDictionary<string, string> parameters, out NowPlayingVolume volume)
+    {
+        double? volumeDb = null;
+        bool? muted = null;
+
+        if (parameters.TryGetValue("volume", out var volumeValue)
+            && double.TryParse(volumeValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedVolume))
+        {
+            volumeDb = parsedVolume;
+            if (parsedVolume <= -144.0)
+            {
+                muted = true;
+            }
+            else
+            {
+                muted = false;
+            }
+        }
+
+        if (parameters.TryGetValue("mute", out var muteValue) && TryParseBooleanParameter(muteValue, out var parsedMute))
+        {
+            muted = parsedMute;
+        }
+
+        if (parameters.TryGetValue("muted", out var mutedValue) && TryParseBooleanParameter(mutedValue, out var parsedMuted))
+        {
+            muted = parsedMuted;
+        }
+
+        volume = new NowPlayingVolume(volumeDb, muted);
+        return volumeDb.HasValue || muted.HasValue;
+    }
+
+    private static bool TryCreateProgress(
+        IReadOnlyDictionary<string, string> parameters,
+        RtspSessionState session,
+        out NowPlayingProgress progress)
+    {
+        progress = new NowPlayingProgress(0, 0, 0, 44100);
+        if (!parameters.TryGetValue("progress", out var progressValue))
+        {
+            return false;
+        }
+
+        var parts = progressValue.Split('/', StringSplitOptions.TrimEntries);
+        if (parts.Length != 3
+            || !long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var start)
+            || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var current)
+            || !long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var end))
+        {
+            return false;
+        }
+
+        var sampleRate = session.AudioStream?.Format.SampleRate ?? 44100;
+        progress = new NowPlayingProgress(start, current, end, sampleRate);
+        return true;
+    }
+
+    private static bool TryParseBooleanParameter(string value, out bool result)
+    {
+        if (string.Equals(value, "1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase))
+        {
+            result = true;
+            return true;
+        }
+
+        if (string.Equals(value, "0", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "no", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            result = false;
+            return true;
+        }
+
+        result = false;
+        return false;
+    }
+
+    private static double ConvertVolumeToLinearGain(NowPlayingVolume volume)
+    {
+        if (volume.Muted == true)
+        {
+            return 0.0;
+        }
+
+        if (!volume.Decibels.HasValue)
+        {
+            return 1.0;
+        }
+
+        return Math.Clamp(Math.Pow(10.0, volume.Decibels.Value / 20.0), 0.0, 1.0);
+    }
+
+    private void SetPlaybackVolume(double linearGain, bool muted, RtspSessionState session, string? remoteIp)
+    {
+        if (audioSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            audioSink.SetPlaybackVolume(linearGain, muted);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or ArgumentException)
+        {
+            logger.Log("warning", LogStages.Audio, "audio_playback_volume_set_failed", new Dictionary<string, object?>
+            {
+                ["sink"] = audioSink.Name,
+                ["linearGain"] = linearGain,
+                ["muted"] = muted,
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
+    }
+
+    private void RetainPlaybackVolume(double linearGain, bool muted)
+    {
+        lock (playbackVolumeLock)
+        {
+            retainedPlaybackLinearGain = linearGain;
+            retainedPlaybackMuted = muted;
+            hasRetainedPlaybackVolume = true;
+        }
+    }
+
+    private bool TryGetRetainedPlaybackVolume(out double linearGain, out bool muted)
+    {
+        lock (playbackVolumeLock)
+        {
+            linearGain = retainedPlaybackLinearGain;
+            muted = retainedPlaybackMuted;
+            return hasRetainedPlaybackVolume;
+        }
+    }
+
+    private void ApplyRetainedPlaybackVolume(string reason, RtspSessionState session, string? remoteIp)
+    {
+        if (audioSink is null)
+        {
+            return;
+        }
+
+        if (!TryGetRetainedPlaybackVolume(out var linearGain, out var muted))
+        {
+            return;
+        }
+
+        SetPlaybackVolume(linearGain, muted, session, remoteIp);
+        logger.Log("information", LogStages.Audio, "audio_playback_volume_applied", new Dictionary<string, object?>
+        {
+            ["sink"] = audioSink?.Name,
+            ["reason"] = reason,
+            ["linearGain"] = linearGain,
+            ["muted"] = muted,
+            ["retained"] = true
+        }, session.SessionId, remoteIp);
+    }
+
+    private void UpdateNowPlayingSink(Action<INowPlayingSink> update, string updateKind, RtspSessionState session, string? remoteIp)
+    {
+        if (nowPlayingSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            update(nowPlayingSink);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or ArgumentException)
+        {
+            logger.Log("warning", LogStages.Playback, "now_playing_update_failed", new Dictionary<string, object?>
+            {
+                ["updateKind"] = updateKind,
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
+    }
+
     private RtspResponse HandleSetup(RtspRequest request, RtspSessionState session, string? remoteIp)
     {
         session.AllocatePorts();
@@ -357,6 +705,7 @@ public sealed class RtspServer
             ["serverTimingPort"] = session.TimingPort
         }, session.SessionId, remoteIp);
 
+        ReplaceActiveSession(session, remoteIp);
         session.StartRtpReceivers(logger, remoteIp);
 
         var transport = string.Create(
@@ -372,25 +721,45 @@ public sealed class RtspServer
 
     private RtspResponse HandleRecord(RtspSessionState session, string? remoteIp)
     {
-        ResetAudioSink("record", session, remoteIp);
+        if (IsActiveSession(session))
+        {
+            ResetAudioSink("record", session, remoteIp);
+            ApplyRetainedPlaybackVolume("record", session, remoteIp);
+        }
+
         return RtspResponse.Ok(new Dictionary<string, string> { ["Audio-Latency"] = "6174" });
     }
 
     private RtspResponse HandlePause(RtspSessionState session, string? remoteIp)
     {
-        ResetAudioSink("pause", session, remoteIp);
+        if (IsActiveSession(session))
+        {
+            ResetAudioSink("pause", session, remoteIp);
+        }
+
         return RtspResponse.Ok();
     }
 
     private RtspResponse HandleFlush(RtspSessionState session, string? remoteIp)
     {
-        ResetAudioSink("flush", session, remoteIp);
+        if (IsActiveSession(session))
+        {
+            ResetAudioSink("flush", session, remoteIp);
+            ApplyRetainedPlaybackVolume("flush", session, remoteIp);
+        }
+
         return RtspResponse.Ok(new Dictionary<string, string> { ["RTP-Info"] = "rtptime=0" });
     }
 
     private RtspResponse HandleTeardown(RtspSessionState session, string? remoteIp, out bool closeAfterResponse)
     {
-        ResetAudioSink("teardown", session, remoteIp);
+        if (IsActiveSession(session))
+        {
+            ResetAudioSink("teardown", session, remoteIp);
+            ResetNowPlaying("teardown", session, remoteIp);
+            ResetPlaybackVolume("teardown", session, remoteIp);
+        }
+
         closeAfterResponse = true;
         return RtspResponse.Ok(new Dictionary<string, string> { ["Connection"] = "close" });
     }
@@ -416,6 +785,58 @@ public sealed class RtspServer
             logger.Log("warning", LogStages.Audio, "audio_playback_reset_failed", new Dictionary<string, object?>
             {
                 ["sink"] = audioSink.Name,
+                ["reason"] = reason,
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
+    }
+
+    private void ResetPlaybackVolume(string reason, RtspSessionState session, string? remoteIp)
+    {
+        if (audioSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            audioSink.SetPlaybackVolume(1.0, muted: false);
+            logger.Log("information", LogStages.Audio, "audio_playback_volume_reset", new Dictionary<string, object?>
+            {
+                ["sink"] = audioSink.Name,
+                ["reason"] = reason
+            }, session.SessionId, remoteIp);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            logger.Log("warning", LogStages.Audio, "audio_playback_volume_reset_failed", new Dictionary<string, object?>
+            {
+                ["sink"] = audioSink.Name,
+                ["reason"] = reason,
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
+    }
+
+    private void ResetNowPlaying(string reason, RtspSessionState session, string? remoteIp)
+    {
+        if (nowPlayingSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            nowPlayingSink.Reset();
+            logger.Log("information", LogStages.Playback, "now_playing_reset", new Dictionary<string, object?>
+            {
+                ["reason"] = reason
+            }, session.SessionId, remoteIp);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            logger.Log("warning", LogStages.Playback, "now_playing_reset_failed", new Dictionary<string, object?>
+            {
                 ["reason"] = reason,
                 ["message"] = ex.Message
             }, session.SessionId, remoteIp);

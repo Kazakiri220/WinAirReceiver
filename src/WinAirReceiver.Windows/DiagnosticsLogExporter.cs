@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using WinAirReceiver.Playback;
+
+namespace WinAirReceiver.Windows;
+
+internal static class DiagnosticsLogExporter
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true
+    };
+
+    public static void Export(string destinationZipPath, ReceiverDiagnosticsSnapshot snapshot)
+    {
+        var destinationDirectory = Path.GetDirectoryName(destinationZipPath);
+        if (!string.IsNullOrWhiteSpace(destinationDirectory))
+        {
+            Directory.CreateDirectory(destinationDirectory);
+        }
+
+        if (File.Exists(destinationZipPath))
+        {
+            File.Delete(destinationZipPath);
+        }
+
+        using var archive = ZipFile.Open(destinationZipPath, ZipArchiveMode.Create);
+        AddTextEntry(archive, "diagnostics-summary.txt", ReceiverDiagnostics.FormatSummary(snapshot));
+        AddTextEntry(archive, "troubleshooting-hints.txt", ReceiverDiagnostics.FormatTroubleshootingHints(snapshot));
+        AddTextEntry(archive, "settings-redacted.json", JsonSerializer.Serialize(CreateRedactedSettings(snapshot.Settings), JsonOptions));
+        AddTextEntry(archive, "now-playing.json", JsonSerializer.Serialize(CreateRedactedNowPlaying(snapshot.NowPlaying), JsonOptions));
+
+        if (Directory.Exists(snapshot.Settings.ConfigDirectory))
+        {
+            foreach (var logPath in Directory.EnumerateFiles(snapshot.Settings.ConfigDirectory, "winaireceiver-*.jsonl")
+                         .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                AddFileEntry(archive, logPath, Path.Combine("logs", Path.GetFileName(logPath)));
+            }
+        }
+    }
+
+    private static object CreateRedactedSettings(WindowsReceiverSettings settings)
+    {
+        return new
+        {
+            settings.ReceiverName,
+            settings.RtspPort,
+            settings.InterfaceAddress,
+            settings.ConfigDirectory,
+            RaopKeyConfigured = !string.IsNullOrWhiteSpace(settings.RaopKeyFile),
+            settings.AudioOutputDeviceId,
+            settings.FollowDefaultAudioOutputDevice,
+            settings.StartReceiverOnLaunch
+        };
+    }
+
+    private static object CreateRedactedNowPlaying(NowPlayingState nowPlaying)
+    {
+        return new
+        {
+            nowPlaying.UpdatedAt,
+            nowPlaying.Title,
+            nowPlaying.Artist,
+            nowPlaying.Album,
+            nowPlaying.Genre,
+            nowPlaying.Composer,
+            Progress = nowPlaying.Progress is null
+                ? null
+                : new
+                {
+                    nowPlaying.Progress.StartRtpTime,
+                    nowPlaying.Progress.CurrentRtpTime,
+                    nowPlaying.Progress.EndRtpTime,
+                    nowPlaying.Progress.SampleRate,
+                    PositionSeconds = nowPlaying.Progress.Position.TotalSeconds,
+                    DurationSeconds = nowPlaying.Progress.Duration.TotalSeconds
+                },
+            Volume = nowPlaying.Volume is null
+                ? null
+                : new
+                {
+                    nowPlaying.Volume.Decibels,
+                    nowPlaying.Volume.Muted
+                },
+            Artwork = new
+            {
+                MimeType = nowPlaying.ArtworkMimeType,
+                Bytes = nowPlaying.ArtworkByteCount,
+                Sha256 = ComputeSha256(nowPlaying.ArtworkBytes)
+            }
+        };
+    }
+
+    private static string? ComputeSha256(byte[]? bytes)
+    {
+        if (bytes is null || bytes.Length == 0)
+        {
+            return null;
+        }
+
+        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    }
+
+    private static void AddTextEntry(ZipArchive archive, string entryName, string text)
+    {
+        var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+        using var stream = entry.Open();
+        using var writer = new StreamWriter(stream);
+        writer.Write(text);
+    }
+
+    private static void AddFileEntry(ZipArchive archive, string filePath, string entryName)
+    {
+        var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+        using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var target = entry.Open();
+        source.CopyTo(target);
+    }
+}

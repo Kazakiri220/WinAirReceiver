@@ -7,19 +7,23 @@ using WinAirReceiver.Configuration;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Mdns;
 using WinAirReceiver.Network;
+using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
 
 namespace WinAirReceiver.Windows;
 
-internal sealed class ReceiverHost : IDisposable
+internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 {
     private readonly object gate = new();
     private ReceiverRuntime? runtime;
     private Task? runTask;
+    private NowPlayingState nowPlaying = NowPlayingState.Empty;
     private bool disposed;
 
     public event EventHandler? StateChanged;
+
+    public event EventHandler? NowPlayingChanged;
 
     public ReceiverHostState State { get; private set; } = ReceiverHostState.Stopped;
 
@@ -28,6 +32,17 @@ internal sealed class ReceiverHost : IDisposable
     public string? LogPath { get; private set; }
 
     public IPAddress? LocalAddress { get; private set; }
+
+    public NowPlayingState NowPlaying
+    {
+        get
+        {
+            lock (gate)
+            {
+                return nowPlaying.Snapshot();
+            }
+        }
+    }
 
     public async Task StartAsync(ReceiverOptions options)
     {
@@ -44,9 +59,11 @@ internal sealed class ReceiverHost : IDisposable
             LastError = null;
             LocalAddress = null;
             LogPath = null;
+            nowPlaying = NowPlayingState.Empty;
         }
 
         OnStateChanged();
+        OnNowPlayingChanged();
 
         ReceiverRuntime? createdRuntime = null;
         try
@@ -196,7 +213,7 @@ internal sealed class ReceiverHost : IDisposable
             }
 
             var mdnsPublisher = new MdnsPublisher(mdnsProfile, logger);
-            var rtspServer = new RtspServer(localAddress, options.RtspPort, logger, appleChallengeResponder, aesKeyDecryptor, audioSink);
+            var rtspServer = new RtspServer(localAddress, options.RtspPort, logger, appleChallengeResponder, aesKeyDecryptor, audioSink, this);
 
             logger.Log("information", LogStages.Startup, "windows_receiver_startup", new Dictionary<string, object?>
             {
@@ -211,6 +228,7 @@ internal sealed class ReceiverHost : IDisposable
                 ["appleChallengeResponder"] = appleChallengeResponder is not null,
                 ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
                 ["pcmAudioSink"] = audioSink?.Name,
+                ["nowPlayingSink"] = true,
                 ["audioOutputDeviceId"] = options.AudioOutputDeviceId,
                 ["followDefaultAudioOutputDevice"] = options.FollowDefaultAudioOutputDevice
             });
@@ -264,11 +282,43 @@ internal sealed class ReceiverHost : IDisposable
                     State = failure is null ? ReceiverHostState.Stopped : ReceiverHostState.Faulted;
                     LastError = failure?.Message;
                     LocalAddress = null;
+                    nowPlaying = NowPlayingState.Empty;
                 }
             }
 
             OnStateChanged();
+            OnNowPlayingChanged();
         }
+    }
+
+    public void UpdateMetadata(NowPlayingMetadata metadata)
+    {
+        UpdateNowPlaying(state => state.WithMetadata(metadata, DateTimeOffset.Now));
+    }
+
+    public void UpdateArtwork(string mimeType, byte[] bytes)
+    {
+        UpdateNowPlaying(state => state.WithArtwork(mimeType, bytes, DateTimeOffset.Now));
+    }
+
+    public void UpdateProgress(NowPlayingProgress progress)
+    {
+        UpdateNowPlaying(state => state.WithProgress(progress, DateTimeOffset.Now));
+    }
+
+    public void UpdateVolume(NowPlayingVolume volume)
+    {
+        UpdateNowPlaying(state => state.WithVolume(volume, DateTimeOffset.Now));
+    }
+
+    public void Reset()
+    {
+        lock (gate)
+        {
+            nowPlaying = NowPlayingState.Empty;
+        }
+
+        OnNowPlayingChanged();
     }
 
     private void ThrowIfDisposed()
@@ -279,6 +329,26 @@ internal sealed class ReceiverHost : IDisposable
     private void OnStateChanged()
     {
         StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnNowPlayingChanged()
+    {
+        NowPlayingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateNowPlaying(Func<NowPlayingState, NowPlayingState> update)
+    {
+        lock (gate)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            nowPlaying = update(nowPlaying);
+        }
+
+        OnNowPlayingChanged();
     }
 
     private sealed class ReceiverRuntime : IAsyncDisposable

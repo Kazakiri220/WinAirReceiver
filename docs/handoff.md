@@ -68,6 +68,52 @@ Week 3 PCM diagnostic implementation is complete in code and automated tests:
   - The tray menu can follow the Windows default output device or pin playback to a selected active output device.
   - `WasapiSharedAudioSink` accepts output-device options, periodically detects default-device changes, and releases/reinitializes after WASAPI write failures so playback can recover after output-device disconnect/reconnect.
   - P1-W2 is build/test validated, but tray UI interaction and real output-device switching still need manual validation.
+- P1-W3 diagnostics/troubleshooting is complete:
+  - The tray menu has a `Diagnostics...` entry.
+  - The diagnostics window shows receiver state, selected/configured network interface, data/settings/log paths, RAOP-key configured status, audio output mode/devices, recent JSONL logs, and troubleshooting hints.
+  - Diagnostics export creates a zip with summary, hints, redacted settings, and `winaireceiver-*.jsonl` logs.
+  - The export intentionally omits `.secrets` and RAOP key material.
+  - Manual tray UI test exposed a WASAPI render-device collection COM cast exception in diagnostics; fixed by catching COM/cast failures and falling back to the current default render device when full collection enumeration is unavailable.
+  - Manual tray iPhone connection reached mDNS and RTSP OPTIONS but failed Apple-Challenge because the tray host had no RAOP key configured; fixed for local development by auto-detecting `.secrets\raop-key.b64` from the repository tree when no key is already configured.
+  - Follow-up manual tray UI and iPhone validation passed with the fixed build.
+  - Diagnostics export was created at `test_log(temp)\winaireceiver-diagnostics-20260706-200851.zip`.
+  - The successful tray-host log is `test_log(temp)\winaireceiver-windows-20260706-200819.jsonl`.
+  - Summary: RAOP key loaded, 2 Apple-Challenge responses, 2 RAOP audio sessions, 124 sampled RTP data packets, 96 decoded PCM packets, 96 sampled playback-accepted packets, 0 PCM/ALAC/playback/RTSP/RTP failures.
+- P1-W4 release packaging is complete:
+  - Added `WinAirReceiver.Windows.exe --smoke --config-dir <path>`.
+  - Added `scripts\p1w4-publish-windows.cmd`.
+  - Added `scripts\p1w4-release-smoke.cmd`.
+  - Published self-contained single-file exe to `artifacts\release\win-x64\WinAirReceiver.Windows.exe`.
+  - Release smoke from the published exe passed and created `artifacts\release-smoke\config\smoke-result.txt` plus `winaireceiver-smoke-diagnostics.zip`.
+  - Publish output contains the exe plus PDB symbol files, with no `WinAirReceiver*.dll` sidecars.
+  - Published release manual iPhone test passed.
+  - Published release log: `test_log(temp)\winaireceiver-windows-20260706-202748.jsonl`.
+  - Published release diagnostics export: `test_log(temp)\winaireceiver-diagnostics-20260706-202945.zip`.
+  - Summary: RAOP key loaded, 2 Apple-Challenge responses, 2 RAOP audio sessions, 183 sampled RTP data packets, 148 decoded PCM packets, 148 sampled playback-accepted packets, 0 PCM/ALAC/playback/RTSP/RTP failures.
+- P2-W1 Now Playing foundation is implemented and automated-test validated:
+  - `RtspRequest` now preserves raw `BodyBytes` for binary `SET_PARAMETER` payloads while keeping the existing text `Body` helper.
+  - Core added `WinAirReceiver.Playback` models/parsers for DMAP metadata, text parameters, progress, volume/mute, artwork, and `INowPlayingSink`.
+  - `RtspServer` handles `SET_PARAMETER` content types `text/parameters`, `application/x-dmap-tagged`, and `image/*`.
+  - JSONL logs include `now_playing_metadata`, `now_playing_artwork`, `now_playing_progress`, `now_playing_volume`, and `now_playing_reset`.
+  - Artwork bytes are retained for UI display but are not written to logs; logs only include MIME type and byte count.
+  - Volume/mute is applied to playback via `IPcmAudioSink.SetPlaybackVolume`; `WasapiSharedAudioSink` applies 16-bit PCM gain/mute before WASAPI writes.
+  - Windows `ReceiverHost` implements `INowPlayingSink`; Diagnostics has a `Now Playing` tab with text state and artwork preview.
+  - Manual iPhone validation passed for real media metadata/artwork/progress/volume behavior; the user noticed seconds-level perceived Diagnostics metadata delay.
+  - The follow-up log review showed Core parses `SET_PARAMETER` to `now_playing_*` in milliseconds. Diagnostics was optimized to use a lightweight Now Playing refresh path, coalesce high-frequency UI refresh events, and skip unchanged artwork re-decode.
+  - Follow-up user retest on 2026-07-06 reported a clear improvement and accepted Now Playing responsiveness as passed.
+- P2-W2 Now Playing polish is implemented and validated:
+  - Tray menu and tooltip expose concise current track state.
+  - Diagnostics export includes `now-playing.json` with metadata, progress, volume, artwork MIME/byte count, and artwork SHA-256, without raw artwork bytes.
+  - Unsupported DMAP metadata logs `now_playing_metadata_empty`.
+  - Malformed DMAP metadata logs `now_playing_metadata_parse_failed` without changing current Now Playing state.
+  - Added `scripts\p2w2-summarize-now-playing-logs.cmd`.
+  - The latest manual log `test_log(temp)\winaireceiver-windows-20260706-220135.jsonl` passed with 9 distinct tracks, 9 artwork image events, 10 progress events, 14 volume events, 0 empty metadata events, and 0 metadata parse failures.
+  - Follow-up manual run `test_log(temp)\winaireceiver-windows-20260706-225535.jsonl` plus export `test_log(temp)\winaireceiver-diagnostics-20260706-230554.zip` showed 10 distinct tracks, 25 artwork image events, 41 progress events, 339 volume events, 578 sampled RTP data packets, 578 sampled playback-accepted packets, 0 sampled playback drops, 0 decode errors, 0 playback write problems, and 0 RTP/RTSP/WASAPI receiver failures.
+  - That run had 6 `now_playing_metadata_empty` events and 0 metadata parse failures; these were manually classified with `-AllowMetadataProblems` as sender/content state, not a receiver crash or parser failure.
+  - Follow-up fixes keep active playback ownership tied to RTSP `SETUP` instead of TCP connect, so OPTIONS-only probe connections no longer replace/reset a live RTP playback session.
+  - Follow-up fixes retain the last received AirPlay volume and reapply it after `RECORD` and `FLUSH`; logs include `audio_playback_volume_applied` when retained gain is restored.
+  - New automated coverage includes `RTSP ignores non-playback probe sessions` and `RTSP retained playback volume`.
+  - Final follow-up manual retest `test_log(temp)\winaireceiver-windows-20260706-232703.jsonl` plus export `test_log(temp)\winaireceiver-diagnostics-20260706-232845.zip` passed by user judgment and log review: 37 metadata events, 6 distinct tracks, 16 artwork image events, 16 progress events, 98 volume events, 18 retained playback volume reapply events, 0 empty metadata events, 0 metadata parse failures, 0 playback write problems, 0 active-session replacements, 0 decode errors, and 0 RTP/RTSP/WASAPI receiver failures.
 
 Key implementation files:
 - src/WinAirReceiver.Core/Mdns/MdnsPublisher.cs
@@ -77,19 +123,28 @@ Key implementation files:
 - src/WinAirReceiver.Core/Audio/WasapiSharedAudioSink.cs
 - src/WinAirReceiver.Core/Audio/WasapiAudioDeviceEnumerator.cs
 - src/WinAirReceiver.Core/Audio/WasapiSharedAudioSinkOptions.cs
+- src/WinAirReceiver.Core/Playback/*
 - src/WinAirReceiver.Core/Raop/*
 - src/WinAirReceiver.Core/Rtp/RtpPacketHeader.cs
 - src/WinAirReceiver.Core/Rtp/RtpUdpSession.cs
 - src/WinAirReceiver.Poc/Program.cs
 - src/WinAirReceiver.Windows/Program.cs
+- src/WinAirReceiver.Windows/WindowsSmokeCommand.cs
 - src/WinAirReceiver.Windows/TrayApplicationContext.cs
 - src/WinAirReceiver.Windows/ReceiverHost.cs
 - src/WinAirReceiver.Windows/TextInputDialog.cs
+- src/WinAirReceiver.Windows/DiagnosticsForm.cs
+- src/WinAirReceiver.Windows/DiagnosticsLogExporter.cs
+- src/WinAirReceiver.Windows/ReceiverDiagnostics.cs
+- src/WinAirReceiver.Windows/ReceiverDiagnosticsSnapshot.cs
 - src/WinAirReceiver.Windows/WindowsReceiverSettings.cs
 - src/WinAirReceiver.Windows/WindowsReceiverSettingsStore.cs
 - src/WinAirReceiver.Windows/WindowsStructuredLogger.cs
 - scripts/week5-test.cmd
 - scripts/week5-summarize-lifecycle-logs.cmd
+- scripts/p1w4-publish-windows.cmd
+- scripts/p1w4-release-smoke.cmd
+- scripts/p2w2-summarize-now-playing-logs.cmd
 - tests/WinAirReceiver.Core.Tests/ParserSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/RtspIntegrationSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/AlacTestFrames.cs
@@ -100,6 +155,10 @@ Key implementation files:
 - docs/week5-status.md
 - docs/p1-week1-status.md
 - docs/p1-week2-status.md
+- docs/p1-week3-status.md
+- docs/p1-week4-status.md
+- docs/p2-week1-status.md
+- docs/p2-week2-status.md
 - docs/roadmap.md
 
 Validation already run:
@@ -127,9 +186,33 @@ Validation already run:
 - cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
 - cmd /c scripts\week5-lifecycle-smoke.cmd
 - cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w2-verify\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj --no-restore
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c scripts\week5-lifecycle-smoke.cmd
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w3-verify\
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w3-diagnostics-fix\
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w3-diagnostics-fix2\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -p:OutDir=artifacts\windows-p1w4-build2\
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c scripts\p1w4-publish-windows.cmd
+- cmd /c scripts\p1w4-release-smoke.cmd
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p1w4-verify\
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -p:OutDir=artifacts\windows-p2w1-build\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj --no-restore -p:OutDir=artifacts\poc-p2w1-build\
+- cmd /c .\.dotnet\dotnet.exe run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -- --smoke --config-dir artifacts\p2w1-smoke
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p2w1-verify\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -p:OutDir=artifacts\windows-p2-metadata-refresh-build\
+- cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -p:OutDir=artifacts\windows-p2w2-build\
+- cmd /c scripts\p2w2-summarize-now-playing-logs.cmd -LogFile "test_log(temp)\winaireceiver-windows-20260706-220135.jsonl"
+- cmd /c .\.dotnet\dotnet.exe run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -- --smoke --config-dir artifacts\p2w2-smoke
+- cmd /c tar -tf artifacts\p2w2-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p2w2-verify\
 - cmd /c scripts\week5-lifecycle-smoke.cmd
 - cmd /c scripts\week5-test.cmd -Interface 127.0.0.1 -RtspPort 5062 -ConfigDir .\logs\week5-script-smoke -RunSeconds 1 -SkipBuild -SkipSummary -StopExisting
 - cmd /c scripts\week5-summarize-lifecycle-logs.cmd -LogDir .\logs\week5-lifecycle
+- cmd /c scripts\p2w2-summarize-now-playing-logs.cmd -LogFile "test_log(temp)\winaireceiver-windows-20260706-232703.jsonl" -AllowMetadataProblems
 - .\scripts\week3-test.ps1 -Interface 127.0.0.1 -RtspPort 5057 -ConfigDir .\logs\week4-wasapi-smoke -RunSeconds 1 -SkipSummary
 - manual iPhone RTP reception test passed
 - manual iPhone AES/ALAC diagnostic test passed
@@ -154,7 +237,8 @@ Important current boundary:
 - WASAPI shared-mode playback to the default Windows output device is manually validated and the roadmap item is marked complete.
 - Playback stability item is complete based on the accepted 30-minute run. The 2026-07-05 22:31 run reached PCM summarizer PASS with 2259 sampled RTP data packets, 0 `pcmDecodeError`, 0 `alacFrameHeaderError`, no RTSP/RTP receiver failures, and stopped because `-RunSeconds 1800` elapsed.
 - The previous WASAPI startup/burst buffering issue has been addressed in code and user follow-up testing reported no perceived startup stutter.
-- P1-W1 and P1-W2 are implemented in code. P1-W2 tray UI interaction and real output-device switching/disconnect recovery still need manual validation.
+- P1 first usable release is complete enough to proceed to P2. Published exe iPhone playback and diagnostics export passed manually. Real output-device physical unplug/replug recovery is not exhaustively stress-tested; keep it as a residual release-validation risk.
+- P2 Playback Experience is complete enough to proceed to P3. P2-W1 and P2-W2 are implemented, automated-test validated, and manually/log validated with real iPhone media. The final 2026-07-06 23:27 follow-up retest showed the volume/session fixes behaving normally.
 - Week 5 lifecycle validation passed:
   - command: `scripts\week5-test.cmd -Interface 192.168.50.194 -ConfigDir .\logs\week5-lifecycle -RunSeconds 600 -StopExisting`
   - log: `logs\week5-lifecycle\winaireceiver-poc-20260706-000850.jsonl`
@@ -203,5 +287,5 @@ Important current boundary:
   - silent PCM packets: 18
   - interpretation: Week 3 live PCM diagnostics are complete; the fixed decoder handled playback, two track changes, pause/silence, AES decrypt, ALAC headers, and PCM reconstruction without sampled decode errors.
 
-Next task: start P1-W3 by adding diagnostics/log export/troubleshooting UI to the tray host, then run manual tray-host iPhone lifecycle and output-device validation.
+Next task: start P3 control and security work: DACP remote control, optional AirPlay password, authorization/password log redaction, and configuration reset/migration.
 ```

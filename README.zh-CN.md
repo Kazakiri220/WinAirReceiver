@@ -2,7 +2,7 @@
 
 WinAirReceiver 是一个 Windows 本地局域网 AirPlay 1 / RAOP 音频接收器，目标是让 iPhone/iPad 能在系统 AirPlay 列表中选择 Windows 电脑并播放声音。
 
-当前状态：P0 PoC 生存线已完成，真实 iPhone 已验证发现、RTSP/RAOP 握手、RTP UDP 收包、RAOP AES 解密、ALAC 到 PCM、WASAPI shared-mode 播放、30 分钟稳定播放以及暂停/恢复/断开/重连生命周期。P1 已开始，Windows 托盘宿主、`%APPDATA%\WinAirReceiver` 配置/日志基础、接收器名称设置和输出设备选择已经落地。
+当前状态：P0 PoC 生存线已完成，真实 iPhone 已验证发现、RTSP/RAOP 握手、RTP UDP 收包、RAOP AES 解密、ALAC 到 PCM、WASAPI shared-mode 播放、30 分钟稳定播放以及暂停/恢复/断开/重连生命周期。P1 first usable release 已完成到可发布边界：Windows 托盘宿主、`%APPDATA%\WinAirReceiver` 配置/日志基础、接收器名称设置、输出设备选择、诊断/日志导出和 self-contained single-file 发布脚本已经落地。
 
 ## 第一阶段范围
 
@@ -37,6 +37,13 @@ PoC 只验证核心链路：
 
 ```cmd
 .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore
+```
+
+发布托盘宿主：
+
+```cmd
+scripts\p1w4-publish-windows.cmd
+scripts\p1w4-release-smoke.cmd
 ```
 
 ## 许可证

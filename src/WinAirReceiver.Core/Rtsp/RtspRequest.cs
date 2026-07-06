@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Text;
+
 namespace WinAirReceiver.Rtsp;
 
 public sealed record RtspRequest(
@@ -7,8 +9,10 @@ public sealed record RtspRequest(
     string RequestUri,
     string Protocol,
     IReadOnlyDictionary<string, string> Headers,
-    string Body)
+    byte[] BodyBytes)
 {
+    public string Body => Encoding.UTF8.GetString(BodyBytes);
+
     public string? GetHeader(string name)
     {
         return Headers.TryGetValue(name, out var value) ? value : null;

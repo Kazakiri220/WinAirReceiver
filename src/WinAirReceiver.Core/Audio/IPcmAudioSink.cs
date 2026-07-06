@@ -11,6 +11,8 @@ public interface IPcmAudioSink : IDisposable
 
     PcmAudioSinkWriteResult Write(AlacPcmBuffer pcm, RaopAudioFormat format);
 
+    void SetPlaybackVolume(double linearGain, bool muted);
+
     void Reset();
 }
 

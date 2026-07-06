@@ -28,7 +28,26 @@ public static class WasapiAudioDeviceEnumerator
             enumerator = (IMMDeviceEnumerator)(object)new MMDeviceEnumerator();
             var defaultDeviceId = TryGetDefaultRenderDeviceId(enumerator, out defaultDevice);
 
-            Check(enumerator.EnumAudioEndpoints(EDataFlow.Render, DeviceStateActive, out collection), "IMMDeviceEnumerator.EnumAudioEndpoints");
+            try
+            {
+                Check(enumerator.EnumAudioEndpoints(EDataFlow.Render, DeviceStateActive, out collection), "IMMDeviceEnumerator.EnumAudioEndpoints");
+            }
+            catch (Exception ex) when (ex is InvalidCastException or COMException or InvalidOperationException)
+            {
+                if (defaultDevice is null || string.IsNullOrWhiteSpace(defaultDeviceId))
+                {
+                    throw new InvalidOperationException("Could not enumerate WASAPI render devices.", ex);
+                }
+
+                return
+                [
+                    new WasapiAudioDeviceInfo(
+                        defaultDeviceId,
+                        GetDeviceFriendlyName(defaultDevice) ?? "Default audio output device",
+                        IsDefault: true)
+                ];
+            }
+
             Check(collection.GetCount(out var count), "IMMDeviceCollection.GetCount");
 
             for (uint i = 0; i < count; i++)

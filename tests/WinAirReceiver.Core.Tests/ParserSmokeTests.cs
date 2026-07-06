@@ -2,7 +2,9 @@
 
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using WinAirReceiver.Alac;
+using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
 using WinAirReceiver.Sdp;
@@ -20,6 +22,24 @@ public static class ParserSmokeTests
             && request.RequestUri == "*"
             && request.Protocol == "RTSP/1.0"
             && request.GetHeader("cseq") == "1";
+    }
+
+    public static bool PreservesRtspRequestBodyBytes()
+    {
+        byte[] body = [0xff, 0x00, 0x80, 0x41];
+        var header = Encoding.ASCII.GetBytes(
+            "SET_PARAMETER rtsp://127.0.0.1/stream RTSP/1.0\r\n"
+            + "CSeq: 2\r\n"
+            + "Content-Type: image/jpeg\r\n"
+            + "Content-Length: 4\r\n\r\n");
+        var requestBytes = new byte[header.Length + body.Length];
+        header.CopyTo(requestBytes, 0);
+        body.CopyTo(requestBytes, header.Length);
+
+        var request = RtspRequestParser.Parse(requestBytes);
+        return request.Method == "SET_PARAMETER"
+            && request.GetHeader("Content-Type") == "image/jpeg"
+            && request.BodyBytes.SequenceEqual(body);
     }
 
     public static bool ParsesSdpAttributes()
@@ -68,6 +88,36 @@ public static class ParserSmokeTests
             && header.Extension
             && payloadOffset == 20
             && payloadLength == 3;
+    }
+
+    public static bool ParsesDmapTaggedMetadata()
+    {
+        var payload = DmapContainer(
+            "mlit",
+            DmapText("minm", "Track Title"),
+            DmapText("asar", "Track Artist"),
+            DmapText("asal", "Track Album"));
+
+        return DmapTaggedMetadataParser.TryParse(payload, out var metadata, out var tagCount, out var error)
+            && error is null
+            && tagCount == 4
+            && metadata.Title == "Track Title"
+            && metadata.Artist == "Track Artist"
+            && metadata.Album == "Track Album";
+    }
+
+    public static bool RejectsMalformedDmapTaggedMetadata()
+    {
+        byte[] payload =
+        [
+            0x6d, 0x69, 0x6e, 0x6d,
+            0x00, 0x00, 0x00, 0x08,
+            0x41
+        ];
+
+        return !DmapTaggedMetadataParser.TryParse(payload, out _, out _, out var error)
+            && error is not null
+            && error.Contains("length exceeds", StringComparison.Ordinal);
     }
 
     public static bool DecryptsRaopAesBlocksAndPreservesTrailingBytes()
@@ -259,6 +309,25 @@ public static class ParserSmokeTests
             bytes[i] = Convert.ToByte(value.Substring(i * 2, 2), 16);
         }
 
+        return bytes;
+    }
+
+    private static byte[] DmapText(string tag, string value)
+    {
+        return DmapTag(tag, Encoding.UTF8.GetBytes(value));
+    }
+
+    private static byte[] DmapContainer(string tag, params byte[][] children)
+    {
+        return DmapTag(tag, children.SelectMany(static child => child).ToArray());
+    }
+
+    private static byte[] DmapTag(string tag, byte[] payload)
+    {
+        var bytes = new byte[8 + payload.Length];
+        Encoding.ASCII.GetBytes(tag).CopyTo(bytes, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(4, 4), checked((uint)payload.Length));
+        payload.CopyTo(bytes, 8);
         return bytes;
     }
 

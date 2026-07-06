@@ -55,3 +55,12 @@ dotnet publish .\src\WinAirReceiver.Poc\WinAirReceiver.Poc.csproj -c Release -r 
 ```powershell
 dotnet publish .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
+
+CMD wrapper:
+
+```cmd
+scripts\p1w4-publish-windows.cmd
+scripts\p1w4-release-smoke.cmd
+```
+
+The default release output is `artifacts\release\win-x64\WinAirReceiver.Windows.exe`.

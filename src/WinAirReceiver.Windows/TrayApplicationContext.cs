@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Playback;
 
 namespace WinAirReceiver.Windows;
 
@@ -12,14 +13,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ReceiverHost receiverHost;
     private readonly NotifyIcon notifyIcon;
     private readonly ToolStripMenuItem statusItem;
+    private readonly ToolStripMenuItem nowPlayingItem;
     private readonly ToolStripMenuItem startItem;
     private readonly ToolStripMenuItem stopItem;
     private readonly ToolStripMenuItem receiverNameItem;
     private readonly ToolStripMenuItem audioOutputDeviceItem;
+    private readonly ToolStripMenuItem diagnosticsItem;
     private readonly ToolStripMenuItem openDataFolderItem;
     private readonly ToolStripMenuItem openLogFileItem;
     private readonly ToolStripMenuItem selectRaopKeyItem;
     private WindowsReceiverSettings settings;
+    private DiagnosticsForm? diagnosticsForm;
+    private int nowPlayingRefreshPending;
     private bool exiting;
 
     public TrayApplicationContext()
@@ -31,13 +36,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         receiverHost = new ReceiverHost();
         receiverHost.StateChanged += ReceiverHostStateChanged;
+        receiverHost.NowPlayingChanged += ReceiverHostNowPlayingChanged;
 
         statusItem = new ToolStripMenuItem { Enabled = false };
+        nowPlayingItem = new ToolStripMenuItem { Enabled = false };
         startItem = new ToolStripMenuItem("Start receiver", null, async (_, _) => await StartReceiverAsync().ConfigureAwait(true));
         stopItem = new ToolStripMenuItem("Stop receiver", null, async (_, _) => await StopReceiverAsync().ConfigureAwait(true));
         receiverNameItem = new ToolStripMenuItem("Receiver name...", null, async (_, _) => await SetReceiverNameAsync().ConfigureAwait(true));
         audioOutputDeviceItem = new ToolStripMenuItem("Output device");
         audioOutputDeviceItem.DropDownOpening += (_, _) => RefreshAudioOutputDeviceMenu();
+        diagnosticsItem = new ToolStripMenuItem("Diagnostics...", null, (_, _) => ShowDiagnostics());
         openDataFolderItem = new ToolStripMenuItem("Open data folder", null, (_, _) => OpenPath(settings.ConfigDirectory));
         openLogFileItem = new ToolStripMenuItem("Open current log", null, (_, _) => OpenCurrentLog());
         selectRaopKeyItem = new ToolStripMenuItem("Select RAOP key file...", null, async (_, _) => await SelectRaopKeyFileAsync().ConfigureAwait(true));
@@ -47,6 +55,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(statusItem);
+        menu.Items.Add(nowPlayingItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(startItem);
         menu.Items.Add(stopItem);
@@ -54,6 +63,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(receiverNameItem);
         menu.Items.Add(audioOutputDeviceItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(diagnosticsItem);
         menu.Items.Add(openDataFolderItem);
         menu.Items.Add(openLogFileItem);
         menu.Items.Add(changeDataFolderItem);
@@ -89,6 +99,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             notifyIcon.Visible = false;
             notifyIcon.Dispose();
+            diagnosticsForm?.Dispose();
             receiverHost.Dispose();
         }
 
@@ -187,7 +198,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             devices = WasapiAudioDeviceEnumerator.GetActiveRenderDevices();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidOperationException
+            or InvalidCastException
+            or System.Runtime.InteropServices.COMException
+            or System.ComponentModel.Win32Exception
+            or UnauthorizedAccessException)
         {
             audioOutputDeviceItem.DropDownItems.Add(new ToolStripMenuItem($"Could not list devices: {ex.Message}") { Enabled = false });
             return;
@@ -243,6 +258,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
         settingsStore.Save(settings);
         await RestartReceiverIfNeededAsync().ConfigureAwait(true);
         UpdateMenu();
+    }
+
+    private void ShowDiagnostics()
+    {
+        if (diagnosticsForm is null || diagnosticsForm.IsDisposed)
+        {
+            diagnosticsForm = new DiagnosticsForm(receiverHost, settingsStore, () => settings);
+            diagnosticsForm.FormClosed += (_, _) => diagnosticsForm = null;
+        }
+
+        diagnosticsForm.RefreshSnapshot();
+        diagnosticsForm.Show();
+        diagnosticsForm.Activate();
     }
 
     private void PromptForInitialDataFolder()
@@ -320,24 +348,45 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ReceiverHostStateChanged(object? sender, EventArgs e)
     {
-        uiContext.Post(_ => UpdateMenu(), null);
+        uiContext.Post(_ =>
+        {
+            UpdateMenu();
+            diagnosticsForm?.RefreshSnapshot();
+        }, null);
+    }
+
+    private void ReceiverHostNowPlayingChanged(object? sender, EventArgs e)
+    {
+        if (Interlocked.Exchange(ref nowPlayingRefreshPending, 1) == 1)
+        {
+            return;
+        }
+
+        uiContext.Post(_ =>
+        {
+            Interlocked.Exchange(ref nowPlayingRefreshPending, 0);
+            UpdateMenu();
+            diagnosticsForm?.RefreshNowPlaying();
+        }, null);
     }
 
     private void UpdateMenu()
     {
         statusItem.Text = GetStatusText();
+        nowPlayingItem.Text = GetNowPlayingMenuText(receiverHost.NowPlaying);
         startItem.Enabled = receiverHost.State is ReceiverHostState.Stopped or ReceiverHostState.Faulted;
         stopItem.Enabled = receiverHost.State is ReceiverHostState.Starting or ReceiverHostState.Running;
         receiverNameItem.Text = $"Receiver name: {settings.ReceiverName}";
         audioOutputDeviceItem.Text = settings.FollowDefaultAudioOutputDevice
             ? "Output device: Windows default"
             : "Output device: selected";
+        diagnosticsItem.Enabled = true;
         openDataFolderItem.Text = $"Open data folder: {settings.ConfigDirectory}";
         openLogFileItem.Enabled = !string.IsNullOrWhiteSpace(receiverHost.LogPath);
         selectRaopKeyItem.Text = string.IsNullOrWhiteSpace(settings.RaopKeyFile)
             ? "Select RAOP key file..."
             : "Change RAOP key file...";
-        notifyIcon.Text = TrimNotifyText($"WinAirReceiver - {receiverHost.State}");
+        notifyIcon.Text = TrimNotifyText(GetNotifyText(receiverHost.NowPlaying));
     }
 
     private string GetStatusText()
@@ -348,6 +397,50 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ReceiverHostState.Faulted when !string.IsNullOrWhiteSpace(receiverHost.LastError) => $"Status: failed - {receiverHost.LastError}",
             _ => $"Status: {receiverHost.State.ToString().ToLowerInvariant()}"
         };
+    }
+
+    private string GetNotifyText(NowPlayingState nowPlaying)
+    {
+        if (HasNowPlayingMetadata(nowPlaying))
+        {
+            return $"WinAirReceiver - {GetTrackDisplayText(nowPlaying)}";
+        }
+
+        return $"WinAirReceiver - {receiverHost.State}";
+    }
+
+    private static string GetNowPlayingMenuText(NowPlayingState nowPlaying)
+    {
+        return HasNowPlayingMetadata(nowPlaying)
+            ? $"Now playing: {GetTrackDisplayText(nowPlaying)}"
+            : "Now playing: (waiting for metadata)";
+    }
+
+    private static string GetTrackDisplayText(NowPlayingState nowPlaying)
+    {
+        if (!string.IsNullOrWhiteSpace(nowPlaying.Title) && !string.IsNullOrWhiteSpace(nowPlaying.Artist))
+        {
+            return $"{nowPlaying.Title} - {nowPlaying.Artist}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(nowPlaying.Title))
+        {
+            return nowPlaying.Title;
+        }
+
+        if (!string.IsNullOrWhiteSpace(nowPlaying.Artist))
+        {
+            return nowPlaying.Artist;
+        }
+
+        return "(unknown track)";
+    }
+
+    private static bool HasNowPlayingMetadata(NowPlayingState nowPlaying)
+    {
+        return !string.IsNullOrWhiteSpace(nowPlaying.Title)
+            || !string.IsNullOrWhiteSpace(nowPlaying.Artist)
+            || !string.IsNullOrWhiteSpace(nowPlaying.Album);
     }
 
     private static string TrimNotifyText(string text)

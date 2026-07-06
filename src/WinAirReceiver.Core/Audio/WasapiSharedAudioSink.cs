@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -32,6 +33,8 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
     private int sourceBlockAlign;
     private uint bufferFrameCount;
     private string? activeOutputDeviceId;
+    private double playbackLinearGain = 1.0;
+    private bool playbackMuted;
     private bool started;
     private bool disposed;
     private long firstBufferedTimestamp;
@@ -79,6 +82,7 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
                 var bytesSubmitted = 0;
                 var lastAvailableFrames = 0;
                 var lastPaddingFrames = 0;
+                var sourceBytes = PreparePlaybackBytes(pcm);
 
                 while (framesSubmitted < pcm.SampleCount)
                 {
@@ -112,7 +116,7 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
                     var releaseFlags = AudioClientBufferFlags.None;
                     try
                     {
-                        Marshal.Copy(pcm.InterleavedLittleEndianBytes, byteOffset, renderBuffer, bytesToWrite);
+                        Marshal.Copy(sourceBytes, byteOffset, renderBuffer, bytesToWrite);
                     }
                     catch
                     {
@@ -158,6 +162,15 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
                 });
                 return DropAll(pcm, ex.Message);
             }
+        }
+    }
+
+    public void SetPlaybackVolume(double linearGain, bool muted)
+    {
+        lock (gate)
+        {
+            playbackLinearGain = double.IsFinite(linearGain) ? Math.Clamp(linearGain, 0.0, 1.0) : 1.0;
+            playbackMuted = muted;
         }
     }
 
@@ -560,6 +573,31 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
         }
 
         return true;
+    }
+
+    private byte[] PreparePlaybackBytes(AlacPcmBuffer pcm)
+    {
+        if (!playbackMuted && Math.Abs(playbackLinearGain - 1.0) < 0.000001)
+        {
+            return pcm.InterleavedLittleEndianBytes;
+        }
+
+        var byteCount = checked(pcm.SampleCount * pcm.ChannelCount * pcm.BytesPerSample);
+        var adjusted = new byte[byteCount];
+        if (playbackMuted || playbackLinearGain <= 0)
+        {
+            return adjusted;
+        }
+
+        for (var offset = 0; offset < byteCount; offset += 2)
+        {
+            var sample = BinaryPrimitives.ReadInt16LittleEndian(pcm.InterleavedLittleEndianBytes.AsSpan(offset, 2));
+            var scaled = (int)Math.Round(sample * playbackLinearGain, MidpointRounding.AwayFromZero);
+            var clamped = Math.Clamp(scaled, short.MinValue, short.MaxValue);
+            BinaryPrimitives.WriteInt16LittleEndian(adjusted.AsSpan(offset, 2), checked((short)clamped));
+        }
+
+        return adjusted;
     }
 
     private static IntPtr CreatePcmWaveFormat(RaopAudioFormat format)

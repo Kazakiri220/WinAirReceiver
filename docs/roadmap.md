@@ -31,21 +31,36 @@
 
 ### P1-W3: Diagnostics and Troubleshooting
 
-- [ ] Diagnostics view and log export.
-- [ ] Basic network/firewall troubleshooting hints.
-- [ ] Manual tray-host iPhone lifecycle validation.
+- [x] Diagnostics view and log export.
+- [x] Basic network/firewall troubleshooting hints.
+- [x] Manual tray-host iPhone lifecycle validation.
 
 ### P1-W4: Release Packaging
 
-- [ ] Self-contained single-file release exe.
-- [ ] Release smoke test from the published executable path.
+- [x] Self-contained single-file release exe.
+- [x] Release smoke test from the published executable path.
 
 ## P2: Playback Experience
 
-- Track title, artist, album metadata.
-- Artwork display.
-- Duration and current position.
-- Volume sync and mute state.
+### P2-W1: Now Playing Foundation
+
+- [x] RTSP `SET_PARAMETER` preserves binary payloads for DMAP metadata and artwork.
+- [x] Track title, artist, and album metadata are parsed from DMAP payloads.
+- [x] Artwork payloads are retained for UI display without logging image bytes.
+- [x] Duration and current position are parsed from AirPlay text parameters.
+- [x] Volume and mute state are parsed and applied to playback gain.
+- [x] Windows diagnostics show Now Playing text state and artwork preview.
+- [x] Manual iPhone validation confirms metadata, artwork, progress, and volume/mute behavior with real media.
+
+### P2-W2: Now Playing Polish
+
+- [x] Tray tooltip/menu exposes concise current track state.
+- [x] Diagnostics export includes enough Now Playing evidence to troubleshoot metadata issues.
+- [x] Track-change behavior is validated across at least three songs.
+- [x] Now Playing display remains responsive during track changes and rapid volume updates.
+- [x] Missing/unsupported metadata payloads produce useful diagnostics without user-facing crashes.
+- [x] Retained AirPlay volume is reapplied across pause/resume, flush, track-change, and reconnect playback windows.
+- [x] Non-playback RTSP probe connections do not reset or replace an active RTP playback session.
 
 ## P3: Control and Security
 

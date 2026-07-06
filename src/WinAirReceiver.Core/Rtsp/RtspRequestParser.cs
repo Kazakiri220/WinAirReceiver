@@ -8,8 +8,11 @@ public static class RtspRequestParser
 {
     public static RtspRequest Parse(ReadOnlySpan<byte> bytes)
     {
-        var text = Encoding.UTF8.GetString(bytes);
-        return Parse(text);
+        var headerEnd = IndexOfHeaderEnd(bytes, out var separatorLength);
+        var headerBytes = headerEnd >= 0 ? bytes[..headerEnd] : bytes;
+        var bodyBytes = headerEnd >= 0 ? bytes[(headerEnd + separatorLength)..].ToArray() : [];
+        var headerText = Encoding.UTF8.GetString(headerBytes);
+        return ParseHeaderAndBody(headerText, bodyBytes);
     }
 
     public static RtspRequest Parse(string text)
@@ -24,7 +27,12 @@ public static class RtspRequestParser
         }
 
         var headerText = headerEnd >= 0 ? text[..headerEnd] : text;
-        var body = headerEnd >= 0 ? text[(headerEnd + separatorLength)..] : string.Empty;
+        var bodyBytes = headerEnd >= 0 ? Encoding.UTF8.GetBytes(text[(headerEnd + separatorLength)..]) : [];
+        return ParseHeaderAndBody(headerText, bodyBytes);
+    }
+
+    private static RtspRequest ParseHeaderAndBody(string headerText, byte[] bodyBytes)
+    {
         var lines = headerText.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
 
         if (lines.Length == 0 || string.IsNullOrWhiteSpace(lines[0]))
@@ -58,6 +66,30 @@ public static class RtspRequestParser
             headers[name] = value;
         }
 
-        return new RtspRequest(requestLine[0], requestLine[1], requestLine[2], headers, body);
+        return new RtspRequest(requestLine[0], requestLine[1], requestLine[2], headers, bodyBytes);
+    }
+
+    private static int IndexOfHeaderEnd(ReadOnlySpan<byte> bytes, out int separatorLength)
+    {
+        for (var i = 0; i <= bytes.Length - 4; i++)
+        {
+            if (bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n')
+            {
+                separatorLength = 4;
+                return i;
+            }
+        }
+
+        for (var i = 0; i <= bytes.Length - 2; i++)
+        {
+            if (bytes[i] == '\n' && bytes[i + 1] == '\n')
+            {
+                separatorLength = 2;
+                return i;
+            }
+        }
+
+        separatorLength = 0;
+        return -1;
     }
 }

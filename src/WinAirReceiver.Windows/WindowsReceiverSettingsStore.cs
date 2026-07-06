@@ -71,12 +71,48 @@ internal sealed class WindowsReceiverSettingsStore
             ConfigDirectory = string.IsNullOrWhiteSpace(settings.ConfigDirectory)
                 ? GetDefaultConfigDirectory()
                 : settings.ConfigDirectory,
-            RaopKeyFile = string.IsNullOrWhiteSpace(settings.RaopKeyFile) ? null : settings.RaopKeyFile,
+            RaopKeyFile = ResolveRaopKeyFile(settings.RaopKeyFile),
             AudioOutputDeviceId = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId)
                 ? null
                 : settings.AudioOutputDeviceId,
             FollowDefaultAudioOutputDevice = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId)
         };
+    }
+
+    private static string? ResolveRaopKeyFile(string? configuredPath)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            return configuredPath;
+        }
+
+        return FindDevelopmentRaopKeyFile();
+    }
+
+    private static string? FindDevelopmentRaopKeyFile()
+    {
+        foreach (var startDirectory in GetRaopKeySearchRoots())
+        {
+            var directory = new DirectoryInfo(startDirectory);
+            for (var i = 0; i < 8 && directory is not null; i++)
+            {
+                var candidate = Path.Combine(directory.FullName, ".secrets", "raop-key.b64");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+
+                directory = directory.Parent;
+            }
+        }
+
+        return null;
+    }
+
+    private static IEnumerable<string> GetRaopKeySearchRoots()
+    {
+        yield return Environment.CurrentDirectory;
+        yield return AppContext.BaseDirectory;
     }
 }
 

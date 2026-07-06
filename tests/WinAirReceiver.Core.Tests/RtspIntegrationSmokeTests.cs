@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using WinAirReceiver.Alac;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
 
@@ -293,13 +295,14 @@ public static class RtspIntegrationSmokeTests
                 await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
                 await using var stream = client.GetStream();
 
-                var record = await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 1\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-                var pause = await SendRequestAsync(stream, "PAUSE rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-                var resume = await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 3\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-                var flush = await SendRequestAsync(stream, "FLUSH rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 4\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-                var teardown = await SendRequestAsync(stream, "TEARDOWN rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 5\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var setup = await SendSetupAsync(stream, 1, cancellation.Token).ConfigureAwait(false);
+                var record = await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var pause = await SendRequestAsync(stream, "PAUSE rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 3\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var resume = await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 4\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var flush = await SendRequestAsync(stream, "FLUSH rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 5\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var teardown = await SendRequestAsync(stream, "TEARDOWN rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 6\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
 
-                if (!IsOk(record) || !IsOk(pause) || !IsOk(resume) || !IsOk(flush) || !IsOk(teardown))
+                if (!IsOk(setup) || !IsOk(record) || !IsOk(pause) || !IsOk(resume) || !IsOk(flush) || !IsOk(teardown))
                 {
                     return false;
                 }
@@ -309,8 +312,9 @@ public static class RtspIntegrationSmokeTests
             {
                 await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
                 await using var stream = client.GetStream();
-                var record = await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 1\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-                if (!IsOk(record))
+                var setup = await SendSetupAsync(stream, 1, cancellation.Token).ConfigureAwait(false);
+                var record = await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                if (!IsOk(setup) || !IsOk(record))
                 {
                     return false;
                 }
@@ -355,8 +359,9 @@ public static class RtspIntegrationSmokeTests
             using var firstClient = new TcpClient();
             await firstClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
             await using var firstStream = firstClient.GetStream();
-            var firstRecord = await SendRequestAsync(firstStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 1\r\nSession: first\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-            if (!IsOk(firstRecord))
+            var firstSetup = await SendSetupAsync(firstStream, 1, cancellation.Token).ConfigureAwait(false);
+            var firstRecord = await SendRequestAsync(firstStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: first\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            if (!IsOk(firstSetup) || !IsOk(firstRecord))
             {
                 return false;
             }
@@ -365,8 +370,9 @@ public static class RtspIntegrationSmokeTests
             {
                 await secondClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
                 await using var secondStream = secondClient.GetStream();
-                var secondRecord = await SendRequestAsync(secondStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 1\r\nSession: second\r\n\r\n", cancellation.Token).ConfigureAwait(false);
-                if (!IsOk(secondRecord))
+                var secondSetup = await SendSetupAsync(secondStream, 1, cancellation.Token).ConfigureAwait(false);
+                var secondRecord = await SendRequestAsync(secondStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: second\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                if (!IsOk(secondSetup) || !IsOk(secondRecord))
                 {
                     return false;
                 }
@@ -389,6 +395,261 @@ public static class RtspIntegrationSmokeTests
             cancellation.Cancel();
             await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
             sink.Dispose();
+        }
+    }
+
+    public static async Task<bool> DoesNotReplaceActiveSessionForOptionsOnlyConnectionsAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var sink = new RecordingPcmAudioSink();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, audioSink: sink);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var playbackClient = new TcpClient();
+            await playbackClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var playbackStream = playbackClient.GetStream();
+            var setup = await SendSetupAsync(playbackStream, 1, cancellation.Token).ConfigureAwait(false);
+            var record = await SendRequestAsync(playbackStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: playback\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            if (!IsOk(setup) || !IsOk(record))
+            {
+                return false;
+            }
+
+            using (var probeClient = new TcpClient())
+            {
+                await probeClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+                await using var probeStream = probeClient.GetStream();
+                var options = await SendRequestAsync(probeStream, "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                if (!IsOk(options))
+                {
+                    return false;
+                }
+            }
+
+            await Task.Delay(100, cancellation.Token).ConfigureAwait(false);
+            var pause = await SendRequestAsync(playbackStream, "PAUSE rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 3\r\nSession: playback\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            var resetReasons = GetPlaybackResetReasons(logger).ToArray();
+            return IsOk(pause)
+                && !logger.Events.Any(static e => e.Event == "active_session_replaced")
+                && resetReasons.Contains("pause", StringComparer.Ordinal);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+            sink.Dispose();
+        }
+    }
+
+    public static async Task<bool> ReappliesRetainedPlaybackVolumeAcrossReconnectAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var sink = new RecordingPcmAudioSink();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, audioSink: sink);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+        var expectedGain = Math.Pow(10.0, -12.5 / 20.0);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using (var firstClient = new TcpClient())
+            {
+                await firstClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+                await using var firstStream = firstClient.GetStream();
+                var setup = await SendSetupAsync(firstStream, 1, cancellation.Token).ConfigureAwait(false);
+                var record = await SendRequestAsync(firstStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: first\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var volume = await SendRequestAsync(firstStream, CreateSetParameterRequest(3, "text/parameters", Encoding.ASCII.GetBytes("volume: -12.500000\r\n")), cancellation.Token).ConfigureAwait(false);
+                var flush = await SendRequestAsync(firstStream, "FLUSH rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 4\r\nSession: first\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                var teardown = await SendRequestAsync(firstStream, "TEARDOWN rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 5\r\nSession: first\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                if (!IsOk(setup) || !IsOk(record) || !IsOk(volume) || !IsOk(flush) || !IsOk(teardown))
+                {
+                    return false;
+                }
+            }
+
+            if (Math.Abs(sink.PlaybackLinearGain - 1.0) > 0.000001)
+            {
+                return false;
+            }
+
+            using (var secondClient = new TcpClient())
+            {
+                await secondClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+                await using var secondStream = secondClient.GetStream();
+                var setup = await SendSetupAsync(secondStream, 1, cancellation.Token).ConfigureAwait(false);
+                var record = await SendRequestAsync(secondStream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nSession: second\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+                if (!IsOk(setup) || !IsOk(record))
+                {
+                    return false;
+                }
+
+                if (Math.Abs(sink.PlaybackLinearGain - expectedGain) >= 0.000001)
+                {
+                    return false;
+                }
+            }
+
+            cancellation.Cancel();
+            return logger.Events.Any(static e => e.Event == "audio_playback_volume_applied"
+                    && Equals(e.Details.GetValueOrDefault("reason"), "flush"))
+                && logger.Events.Any(static e => e.Event == "audio_playback_volume_applied"
+                    && Equals(e.Details.GetValueOrDefault("reason"), "record")
+                    && Equals(e.Details.GetValueOrDefault("retained"), true));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+            sink.Dispose();
+        }
+    }
+
+    public static async Task<bool> HandlesNowPlayingSetParametersAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var sink = new RecordingNowPlayingSink();
+        var audioSink = new RecordingPcmAudioSink();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, audioSink: audioSink, nowPlayingSink: sink);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var textBody = Encoding.ASCII.GetBytes("volume: -12.500000\r\nprogress: 44100/88200/176400\r\n");
+            var textResponse = await SendRequestAsync(
+                stream,
+                CreateSetParameterRequest(1, "text/parameters", textBody),
+                cancellation.Token).ConfigureAwait(false);
+
+            var metadataBody = DmapContainer(
+                "mlit",
+                DmapText("minm", "Track Title"),
+                DmapText("asar", "Track Artist"),
+                DmapText("asal", "Track Album"));
+            var metadataResponse = await SendRequestAsync(
+                stream,
+                CreateSetParameterRequest(2, "application/x-dmap-tagged", metadataBody),
+                cancellation.Token).ConfigureAwait(false);
+
+            byte[] artworkBody = [0xff, 0xd8, 0xff, 0xd9];
+            var artworkResponse = await SendRequestAsync(
+                stream,
+                CreateSetParameterRequest(3, "image/jpeg", artworkBody),
+                cancellation.Token).ConfigureAwait(false);
+
+            var receivedArtworkLog = await WaitForLogEventAsync(
+                logger,
+                static e => e.Event == "now_playing_artwork"
+                    && Equals(e.Details.GetValueOrDefault("mimeType"), "image/jpeg")
+                    && Equals(e.Details.GetValueOrDefault("bytes"), 4)
+                    && !e.Details.ContainsKey("artworkBytes"),
+                cancellation.Token).ConfigureAwait(false);
+
+            var state = sink.State;
+            cancellation.Cancel();
+
+            return IsOk(textResponse)
+                && IsOk(metadataResponse)
+                && IsOk(artworkResponse)
+                && receivedArtworkLog
+                && state.Title == "Track Title"
+                && state.Artist == "Track Artist"
+                && state.Album == "Track Album"
+                && state.Volume?.Decibels == -12.5
+                && state.Volume?.Muted == false
+                && Math.Abs(audioSink.PlaybackLinearGain - Math.Pow(10.0, -12.5 / 20.0)) < 0.000001
+                && !audioSink.PlaybackMuted
+                && state.Progress?.Position == TimeSpan.FromSeconds(1)
+                && state.Progress?.Duration == TimeSpan.FromSeconds(3)
+                && state.ArtworkMimeType == "image/jpeg"
+                && state.ArtworkBytes is { } bytes
+                && bytes.SequenceEqual(artworkBody);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> LogsUnsupportedNowPlayingMetadataAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var sink = new RecordingNowPlayingSink();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, nowPlayingSink: sink);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var unsupportedBody = DmapContainer("mlit", DmapTag("zzzz", Encoding.UTF8.GetBytes("ignored")));
+            var unsupportedResponse = await SendRequestAsync(
+                stream,
+                CreateSetParameterRequest(1, "application/x-dmap-tagged", unsupportedBody),
+                cancellation.Token).ConfigureAwait(false);
+
+            byte[] malformedBody =
+            [
+                0x6d, 0x69, 0x6e, 0x6d,
+                0x00, 0x00, 0x00, 0x08,
+                0x41
+            ];
+            var malformedResponse = await SendRequestAsync(
+                stream,
+                CreateSetParameterRequest(2, "application/x-dmap-tagged", malformedBody),
+                cancellation.Token).ConfigureAwait(false);
+
+            var emptyLogged = await WaitForLogEventAsync(
+                logger,
+                static e => e.Event == "now_playing_metadata_empty"
+                    && Equals(e.Details.GetValueOrDefault("dmapTagCount"), 2),
+                cancellation.Token).ConfigureAwait(false);
+            var parseFailureLogged = await WaitForLogEventAsync(
+                logger,
+                static e => e.Event == "now_playing_metadata_parse_failed"
+                    && Equals(e.Details.GetValueOrDefault("bytes"), 9),
+                cancellation.Token).ConfigureAwait(false);
+
+            var state = sink.State;
+            cancellation.Cancel();
+
+            return IsOk(unsupportedResponse)
+                && IsOk(malformedResponse)
+                && emptyLogged
+                && parseFailureLogged
+                && string.IsNullOrWhiteSpace(state.Title)
+                && string.IsNullOrWhiteSpace(state.Artist)
+                && string.IsNullOrWhiteSpace(state.Album);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
         }
     }
 
@@ -451,6 +712,19 @@ public static class RtspIntegrationSmokeTests
     private static async Task<string> SendRequestAsync(NetworkStream stream, string request, CancellationToken cancellationToken)
     {
         var requestBytes = Encoding.ASCII.GetBytes(request);
+        return await SendRequestAsync(stream, requestBytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Task<string> SendSetupAsync(NetworkStream stream, int cseq, CancellationToken cancellationToken)
+    {
+        var request = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"SETUP rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: {cseq}\r\nTransport: RTP/AVP/UDP;unicast;mode=record;control_port=6001;timing_port=6002\r\n\r\n");
+        return SendRequestAsync(stream, request, cancellationToken);
+    }
+
+    private static async Task<string> SendRequestAsync(NetworkStream stream, byte[] requestBytes, CancellationToken cancellationToken)
+    {
         await stream.WriteAsync(requestBytes, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
@@ -489,6 +763,37 @@ public static class RtspIntegrationSmokeTests
         return string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
             $"ANNOUNCE rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: {cseq}\r\nContent-Type: application/sdp\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\n\r\n{body}");
+    }
+
+    private static byte[] CreateSetParameterRequest(int cseq, string contentType, byte[] body)
+    {
+        var header = Encoding.ASCII.GetBytes(
+            string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"SET_PARAMETER rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: {cseq}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\n\r\n"));
+        var request = new byte[header.Length + body.Length];
+        header.CopyTo(request, 0);
+        body.CopyTo(request, header.Length);
+        return request;
+    }
+
+    private static byte[] DmapText(string tag, string value)
+    {
+        return DmapTag(tag, Encoding.UTF8.GetBytes(value));
+    }
+
+    private static byte[] DmapContainer(string tag, params byte[][] children)
+    {
+        return DmapTag(tag, children.SelectMany(static child => child).ToArray());
+    }
+
+    private static byte[] DmapTag(string tag, byte[] payload)
+    {
+        var bytes = new byte[8 + payload.Length];
+        Encoding.ASCII.GetBytes(tag).CopyTo(bytes, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(4, 4), checked((uint)payload.Length));
+        payload.CopyTo(bytes, 8);
+        return bytes;
     }
 
     private static byte[] CreateRtpPacket()
@@ -567,6 +872,8 @@ public static class RtspIntegrationSmokeTests
     {
         private readonly object gate = new();
         private byte[]? lastPcmBytes;
+        private double playbackLinearGain = 1.0;
+        private bool playbackMuted;
         private int resetCount;
         private int writeCount;
 
@@ -590,6 +897,28 @@ public static class RtspIntegrationSmokeTests
                 lock (gate)
                 {
                     return writeCount;
+                }
+            }
+        }
+
+        public double PlaybackLinearGain
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return playbackLinearGain;
+                }
+            }
+        }
+
+        public bool PlaybackMuted
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return playbackMuted;
                 }
             }
         }
@@ -624,6 +953,15 @@ public static class RtspIntegrationSmokeTests
                 Error: null);
         }
 
+        public void SetPlaybackVolume(double linearGain, bool muted)
+        {
+            lock (gate)
+            {
+                playbackLinearGain = linearGain;
+                playbackMuted = muted;
+            }
+        }
+
         public void Reset()
         {
             lock (gate)
@@ -634,6 +972,63 @@ public static class RtspIntegrationSmokeTests
 
         public void Dispose()
         {
+        }
+    }
+
+    private sealed class RecordingNowPlayingSink : INowPlayingSink
+    {
+        private readonly object gate = new();
+        private NowPlayingState state = NowPlayingState.Empty;
+
+        public NowPlayingState State
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return state.Snapshot();
+                }
+            }
+        }
+
+        public void UpdateMetadata(NowPlayingMetadata metadata)
+        {
+            lock (gate)
+            {
+                state = state.WithMetadata(metadata, DateTimeOffset.Now);
+            }
+        }
+
+        public void UpdateArtwork(string mimeType, byte[] bytes)
+        {
+            lock (gate)
+            {
+                state = state.WithArtwork(mimeType, bytes, DateTimeOffset.Now);
+            }
+        }
+
+        public void UpdateProgress(NowPlayingProgress progress)
+        {
+            lock (gate)
+            {
+                state = state.WithProgress(progress, DateTimeOffset.Now);
+            }
+        }
+
+        public void UpdateVolume(NowPlayingVolume volume)
+        {
+            lock (gate)
+            {
+                state = state.WithVolume(volume, DateTimeOffset.Now);
+            }
+        }
+
+        public void Reset()
+        {
+            lock (gate)
+            {
+                state = NowPlayingState.Empty;
+            }
         }
     }
 }
