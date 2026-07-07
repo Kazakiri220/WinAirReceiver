@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Net;
+using System.Net.Sockets;
 
 namespace WinAirReceiver.Mdns;
 
@@ -9,7 +10,9 @@ public sealed record MdnsServiceProfile(
     string ReceiverName,
     string HostName,
     IPAddress Address,
-    int RtspPort)
+    int RtspPort,
+    bool RequiresPassword = false,
+    long? InterfaceIndex = null)
 {
     public string ServiceType => ReceiverDefaults.RaopServiceType;
 
@@ -30,14 +33,21 @@ public sealed record MdnsServiceProfile(
         "ch=2",
         "ss=16",
         "sr=44100",
-        "pw=false",
+        RequiresPassword ? "pw=true" : "pw=false",
         "vn=3"
     ];
 
-    public static MdnsServiceProfile Create(string deviceId, string receiverName, IPAddress address, int rtspPort)
+    public static MdnsServiceProfile Create(
+        string deviceId,
+        string receiverName,
+        IPAddress address,
+        int rtspPort,
+        bool requiresPassword = false,
+        long? interfaceIndex = null)
     {
         var hostName = $"winaireceiver-{deviceId.ToLowerInvariant()}";
-        return new MdnsServiceProfile(deviceId, receiverName, hostName, address, rtspPort);
+        var resolvedInterfaceIndex = interfaceIndex ?? GetAddressScopeId(address);
+        return new MdnsServiceProfile(deviceId, receiverName, hostName, address, rtspPort, requiresPassword, resolvedInterfaceIndex);
     }
 
     private static string BuildInstanceLabel(string deviceId, string receiverName)
@@ -56,5 +66,12 @@ public sealed record MdnsServiceProfile(
         }
 
         return prefix + sanitizedName;
+    }
+
+    private static long? GetAddressScopeId(IPAddress address)
+    {
+        return address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId > 0
+            ? address.ScopeId
+            : null;
     }
 }

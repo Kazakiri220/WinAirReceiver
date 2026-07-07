@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
@@ -22,6 +23,9 @@ public sealed class RtspServer
     private readonly IRaopAesKeyDecryptor? aesKeyDecryptor;
     private readonly IPcmAudioSink? audioSink;
     private readonly INowPlayingSink? nowPlayingSink;
+    private readonly IDacpRemoteControlSink? dacpRemoteControlSink;
+    private readonly IRtspRequestAuthenticator? requestAuthenticator;
+    private readonly Action<RtspRuntimeActivity>? runtimeActivitySink;
     private readonly object activeSessionLock = new();
     private readonly object playbackVolumeLock = new();
     private RtspSessionState? activeSession;
@@ -36,7 +40,10 @@ public sealed class RtspServer
         IAppleChallengeResponder? challengeResponder = null,
         IRaopAesKeyDecryptor? aesKeyDecryptor = null,
         IPcmAudioSink? audioSink = null,
-        INowPlayingSink? nowPlayingSink = null)
+        INowPlayingSink? nowPlayingSink = null,
+        IDacpRemoteControlSink? dacpRemoteControlSink = null,
+        IRtspRequestAuthenticator? requestAuthenticator = null,
+        Action<RtspRuntimeActivity>? runtimeActivitySink = null)
     {
         this.localAddress = localAddress;
         this.port = port;
@@ -45,6 +52,9 @@ public sealed class RtspServer
         this.aesKeyDecryptor = aesKeyDecryptor;
         this.audioSink = audioSink;
         this.nowPlayingSink = nowPlayingSink;
+        this.dacpRemoteControlSink = dacpRemoteControlSink;
+        this.requestAuthenticator = requestAuthenticator;
+        this.runtimeActivitySink = runtimeActivitySink;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -56,11 +66,14 @@ public sealed class RtspServer
         logger.Log("information", LogStages.Rtsp, "rtsp_listener_started", new Dictionary<string, object?>
         {
                 ["address"] = localAddress.ToString(),
+                ["addressFamily"] = localAddress.AddressFamily.ToString(),
                 ["port"] = port,
                 ["appleChallengeResponder"] = challengeResponder is not null,
                 ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
                 ["pcmAudioSink"] = audioSink?.Name,
-                ["nowPlayingSink"] = nowPlayingSink is not null
+                ["nowPlayingSink"] = nowPlayingSink is not null,
+                ["dacpRemoteControlSink"] = dacpRemoteControlSink is not null,
+                ["rtspAuthentication"] = requestAuthenticator?.IsEnabled == true
         });
 
         try
@@ -94,14 +107,19 @@ public sealed class RtspServer
     private async Task HandleClientAsync(TcpClient client, CancellationToken cancellationToken)
     {
         var remoteEndPoint = client.Client.RemoteEndPoint as IPEndPoint;
+        var localEndPoint = client.Client.LocalEndPoint as IPEndPoint;
+        var sessionLocalAddress = ResolveSessionLocalAddress(localEndPoint?.Address);
         var remoteIp = remoteEndPoint?.Address.ToString();
         using (client)
         using (var stream = client.GetStream())
-        using (var session = new RtspSessionState(localAddress, audioSink))
+        using (var session = new RtspSessionState(sessionLocalAddress, audioSink))
         {
             logger.Log("information", LogStages.Session, "client_connected", new Dictionary<string, object?>
             {
-                ["remote"] = remoteEndPoint?.ToString()
+                ["remote"] = remoteEndPoint?.ToString(),
+                ["local"] = localEndPoint?.ToString(),
+                ["localAddress"] = sessionLocalAddress.ToString(),
+                ["localAddressFamily"] = sessionLocalAddress.AddressFamily.ToString()
             }, session.SessionId, remoteIp);
 
             var closeAfterResponse = false;
@@ -133,20 +151,28 @@ public sealed class RtspServer
                     ["contentLength"] = request.BodyBytes.Length,
                     ["contentType"] = request.GetHeader("Content-Type"),
                     ["headerNames"] = request.Headers.Keys.OrderBy(static h => h, StringComparer.OrdinalIgnoreCase).ToArray(),
-                    ["hasAppleChallenge"] = request.GetHeader("Apple-Challenge") is not null
+                    ["hasAppleChallenge"] = request.GetHeader("Apple-Challenge") is not null,
+                    ["hasDacpId"] = request.GetHeader("DACP-ID") is not null,
+                    ["hasActiveRemote"] = request.GetHeader("Active-Remote") is not null,
+                    ["hasAuthorization"] = request.GetHeader("Authorization") is not null
                 }, session.SessionId, remoteIp);
+
+                if (TryCreateAuthenticationChallenge(request, session, remoteIp, out var authenticationResponse))
+                {
+                    await RtspMessageWriter.WriteAsync(stream, request, authenticationResponse, cancellationToken).ConfigureAwait(false);
+                    LogRtspResponse(request, authenticationResponse, session, remoteIp);
+                    continue;
+                }
+
+                var receivedDacpHeaders = CaptureDacpRemoteControlHeaders(request, session, remoteIp);
+                if (receivedDacpHeaders && IsActiveSession(session))
+                {
+                    PublishDacpRemoteControl(session, remoteIp);
+                }
 
                 var response = HandleRequest(request, session, remoteIp, out closeAfterResponse);
                 await RtspMessageWriter.WriteAsync(stream, request, response, cancellationToken).ConfigureAwait(false);
-
-                logger.Log("information", LogStages.Rtsp, "rtsp_response", new Dictionary<string, object?>
-                {
-                    ["method"] = request.Method,
-                    ["status"] = response.StatusCode,
-                    ["reason"] = response.ReasonPhrase,
-                    ["headerNames"] = response.Headers.Keys.OrderBy(static h => h, StringComparer.OrdinalIgnoreCase).ToArray(),
-                    ["hasAppleResponse"] = response.Headers.ContainsKey("Apple-Response")
-                }, session.SessionId, remoteIp);
+                LogRtspResponse(request, response, session, remoteIp);
             }
 
             var wasActiveSession = ClearActiveSession(session);
@@ -155,6 +181,7 @@ public sealed class RtspServer
                 ResetAudioSink("disconnect", session, remoteIp);
                 ResetNowPlaying("disconnect", session, remoteIp);
                 ResetPlaybackVolume("disconnect", session, remoteIp);
+                ClearDacpRemoteControl("disconnect", session, remoteIp);
             }
 
             logger.Log("information", LogStages.Session, "client_disconnected", sessionId: session.SessionId, remoteIp: remoteIp);
@@ -180,6 +207,7 @@ public sealed class RtspServer
                 ResetAudioSink("session_replaced", activeSession, remoteIp);
                 ResetNowPlaying("session_replaced", activeSession, remoteIp);
                 ResetPlaybackVolume("session_replaced", activeSession, remoteIp);
+                ClearDacpRemoteControl("session_replaced", activeSession, remoteIp);
                 activeSession.Dispose();
             }
 
@@ -209,6 +237,71 @@ public sealed class RtspServer
         }
     }
 
+    private bool TryCreateAuthenticationChallenge(
+        RtspRequest request,
+        RtspSessionState session,
+        string? remoteIp,
+        out RtspResponse response)
+    {
+        response = RtspResponse.Ok();
+        if (requestAuthenticator?.IsEnabled != true
+            || session.IsAuthenticated)
+        {
+            return false;
+        }
+
+        var result = requestAuthenticator.Authenticate(request);
+        if (result.Succeeded)
+        {
+            session.MarkAuthenticated();
+            logger.Log("information", LogStages.Rtsp, "rtsp_authentication_succeeded", new Dictionary<string, object?>
+            {
+                ["method"] = request.Method
+            }, session.SessionId, remoteIp);
+            return false;
+        }
+
+        var details = new Dictionary<string, object?>
+        {
+            ["method"] = request.Method,
+            ["reason"] = result.FailureReason,
+            ["hasAuthorization"] = request.GetHeader("Authorization") is not null
+        };
+        if (result.Diagnostics is not null)
+        {
+            details["diagnostics"] = result.Diagnostics;
+        }
+
+        logger.Log(
+            string.Equals(result.FailureReason, "missing_authorization", StringComparison.Ordinal)
+                ? "information"
+                : "warning",
+            LogStages.Rtsp,
+            "rtsp_authentication_challenge",
+            details,
+            session.SessionId,
+            remoteIp);
+
+        response = RtspResponse.Unauthorized(new Dictionary<string, string>
+        {
+            ["WWW-Authenticate"] = requestAuthenticator.CreateChallengeHeader()
+        });
+        return true;
+    }
+
+    private void LogRtspResponse(RtspRequest request, RtspResponse response, RtspSessionState session, string? remoteIp)
+    {
+        logger.Log("information", LogStages.Rtsp, "rtsp_response", new Dictionary<string, object?>
+        {
+            ["method"] = request.Method,
+            ["status"] = response.StatusCode,
+            ["reason"] = response.ReasonPhrase,
+            ["headerNames"] = response.Headers.Keys.OrderBy(static h => h, StringComparer.OrdinalIgnoreCase).ToArray(),
+            ["hasAppleResponse"] = response.Headers.ContainsKey("Apple-Response"),
+            ["hasAuthenticationChallenge"] = response.Headers.ContainsKey("WWW-Authenticate")
+        }, session.SessionId, remoteIp);
+    }
+
     private RtspResponse HandleRequest(RtspRequest request, RtspSessionState session, string? remoteIp, out bool closeAfterResponse)
     {
         closeAfterResponse = false;
@@ -229,6 +322,51 @@ public sealed class RtspServer
         };
     }
 
+    private bool CaptureDacpRemoteControlHeaders(RtspRequest request, RtspSessionState session, string? remoteIp)
+    {
+        var dacpId = request.GetHeader("DACP-ID");
+        var activeRemote = request.GetHeader("Active-Remote");
+        if (string.IsNullOrWhiteSpace(dacpId) || string.IsNullOrWhiteSpace(activeRemote))
+        {
+            return false;
+        }
+
+        var remoteControl = new DacpRemoteControlSession(dacpId.Trim(), activeRemote.Trim(), remoteIp, DateTimeOffset.Now, session.LocalAddress);
+        if (session.ConfigureDacpRemoteControl(remoteControl))
+        {
+            logger.Log("information", LogStages.Control, "dacp_remote_control_headers_received", new Dictionary<string, object?>
+            {
+                ["method"] = request.Method,
+                ["localAddress"] = remoteControl.LocalAddress?.ToString(),
+                ["localAddressFamily"] = remoteControl.LocalAddress?.AddressFamily.ToString(),
+                ["dacpIdLength"] = remoteControl.DacpIdLength,
+                ["activeRemoteLength"] = remoteControl.ActiveRemoteLength
+            }, session.SessionId, remoteIp);
+        }
+
+        return true;
+    }
+
+    private void PublishDacpRemoteControl(RtspSessionState session, string? remoteIp)
+    {
+        if (dacpRemoteControlSink is null || session.DacpRemoteControl is null)
+        {
+            return;
+        }
+
+        try
+        {
+            dacpRemoteControlSink.UpdateSession(session.DacpRemoteControl);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or ArgumentException)
+        {
+            logger.Log("warning", LogStages.Control, "dacp_remote_control_update_failed", new Dictionary<string, object?>
+            {
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
+    }
+
     private RtspResponse HandleOptions(RtspRequest request, RtspSessionState session, string? remoteIp)
     {
         var headers = new Dictionary<string, string> { ["Public"] = PublicMethods };
@@ -242,7 +380,7 @@ public sealed class RtspServer
             {
                 try
                 {
-                    var response = challengeResponder.CreateResponse(challenge);
+                    var response = challengeResponder.CreateResponse(challenge, session.LocalAddress);
                     if (!string.IsNullOrWhiteSpace(response))
                     {
                         headers["Apple-Response"] = response;
@@ -260,6 +398,21 @@ public sealed class RtspServer
         }
 
         return RtspResponse.Ok(headers);
+    }
+
+    private IPAddress ResolveSessionLocalAddress(IPAddress? endpointAddress)
+    {
+        if (endpointAddress is not null && !IsWildcardAddress(endpointAddress))
+        {
+            return endpointAddress;
+        }
+
+        return localAddress;
+    }
+
+    private static bool IsWildcardAddress(IPAddress address)
+    {
+        return IPAddress.Any.Equals(address) || IPAddress.IPv6Any.Equals(address);
     }
 
     private RtspResponse HandleAnnounce(RtspRequest request, RtspSessionState session, string? remoteIp)
@@ -706,7 +859,8 @@ public sealed class RtspServer
         }, session.SessionId, remoteIp);
 
         ReplaceActiveSession(session, remoteIp);
-        session.StartRtpReceivers(logger, remoteIp);
+        PublishDacpRemoteControl(session, remoteIp);
+        session.StartRtpReceivers(logger, remoteIp, runtimeActivitySink);
 
         var transport = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
@@ -758,6 +912,7 @@ public sealed class RtspServer
             ResetAudioSink("teardown", session, remoteIp);
             ResetNowPlaying("teardown", session, remoteIp);
             ResetPlaybackVolume("teardown", session, remoteIp);
+            ClearDacpRemoteControl("teardown", session, remoteIp);
         }
 
         closeAfterResponse = true;
@@ -836,6 +991,27 @@ public sealed class RtspServer
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
         {
             logger.Log("warning", LogStages.Playback, "now_playing_reset_failed", new Dictionary<string, object?>
+            {
+                ["reason"] = reason,
+                ["message"] = ex.Message
+            }, session.SessionId, remoteIp);
+        }
+    }
+
+    private void ClearDacpRemoteControl(string reason, RtspSessionState session, string? remoteIp)
+    {
+        if (dacpRemoteControlSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            dacpRemoteControlSink.ClearSession(session.DacpRemoteControl, reason);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or ArgumentException)
+        {
+            logger.Log("warning", LogStages.Control, "dacp_remote_control_clear_failed", new Dictionary<string, object?>
             {
                 ["reason"] = reason,
                 ["message"] = ex.Message

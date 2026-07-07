@@ -3,6 +3,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Playback;
 
 namespace WinAirReceiver.Windows;
@@ -32,13 +33,14 @@ internal static class DiagnosticsLogExporter
         AddTextEntry(archive, "troubleshooting-hints.txt", ReceiverDiagnostics.FormatTroubleshootingHints(snapshot));
         AddTextEntry(archive, "settings-redacted.json", JsonSerializer.Serialize(CreateRedactedSettings(snapshot.Settings), JsonOptions));
         AddTextEntry(archive, "now-playing.json", JsonSerializer.Serialize(CreateRedactedNowPlaying(snapshot.NowPlaying), JsonOptions));
+        AddTextEntry(archive, "remote-control.json", JsonSerializer.Serialize(snapshot.RemoteControl, JsonOptions));
 
         if (Directory.Exists(snapshot.Settings.ConfigDirectory))
         {
             foreach (var logPath in Directory.EnumerateFiles(snapshot.Settings.ConfigDirectory, "winaireceiver-*.jsonl")
                          .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
             {
-                AddFileEntry(archive, logPath, Path.Combine("logs", Path.GetFileName(logPath)));
+                AddRedactedLogFileEntry(archive, logPath, Path.Combine("logs", Path.GetFileName(logPath)));
             }
         }
     }
@@ -47,11 +49,15 @@ internal static class DiagnosticsLogExporter
     {
         return new
         {
+            settings.SettingsVersion,
             settings.ReceiverName,
             settings.RtspPort,
             settings.InterfaceAddress,
             settings.ConfigDirectory,
             RaopKeyConfigured = !string.IsNullOrWhiteSpace(settings.RaopKeyFile),
+            settings.DevelopmentRaopKeyAutoDetect,
+            AirPlayPasswordConfigured = !string.IsNullOrWhiteSpace(settings.AirPlayPassword),
+            AirPlayPasswordProtected = !string.IsNullOrWhiteSpace(settings.ProtectedAirPlayPassword),
             settings.AudioOutputDeviceId,
             settings.FollowDefaultAudioOutputDevice,
             settings.StartReceiverOnLaunch
@@ -113,11 +119,16 @@ internal static class DiagnosticsLogExporter
         writer.Write(text);
     }
 
-    private static void AddFileEntry(ZipArchive archive, string filePath, string entryName)
+    private static void AddRedactedLogFileEntry(ZipArchive archive, string filePath, string entryName)
     {
         var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
         using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(source);
         using var target = entry.Open();
-        source.CopyTo(target);
+        using var writer = new StreamWriter(target);
+        while (reader.ReadLine() is { } line)
+        {
+            writer.WriteLine(JsonLineLogFormatter.RedactJsonLine(line));
+        }
     }
 }

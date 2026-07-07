@@ -37,6 +37,22 @@ internal static class DnsPacketReader
 
     public static IReadOnlyList<DnsResourceRecord> ReadAnswers(ReadOnlySpan<byte> packet)
     {
+        return ReadResourceRecords(packet, includeAuthorityAndAdditional: false);
+    }
+
+    public static IReadOnlyList<DnsResourceRecord> ReadResourceRecords(ReadOnlySpan<byte> packet)
+    {
+        return ReadResourceRecords(packet, includeAuthorityAndAdditional: true);
+    }
+
+    public static string ReadNameAt(ReadOnlySpan<byte> packet, int offset)
+    {
+        var currentOffset = offset;
+        return NormalizeName(ReadName(packet, ref currentOffset, depth: 0));
+    }
+
+    private static IReadOnlyList<DnsResourceRecord> ReadResourceRecords(ReadOnlySpan<byte> packet, bool includeAuthorityAndAdditional)
+    {
         if (packet.Length < 12)
         {
             return [];
@@ -44,6 +60,8 @@ internal static class DnsPacketReader
 
         var questionCount = BinaryPrimitives.ReadUInt16BigEndian(packet[4..6]);
         var answerCount = BinaryPrimitives.ReadUInt16BigEndian(packet[6..8]);
+        var authorityCount = BinaryPrimitives.ReadUInt16BigEndian(packet[8..10]);
+        var additionalCount = BinaryPrimitives.ReadUInt16BigEndian(packet[10..12]);
         var offset = 12;
 
         for (var i = 0; i < questionCount; i++)
@@ -56,8 +74,9 @@ internal static class DnsPacketReader
             }
         }
 
-        var answers = new List<DnsResourceRecord>(answerCount);
-        for (var i = 0; i < answerCount; i++)
+        var recordCount = answerCount + (includeAuthorityAndAdditional ? authorityCount + additionalCount : 0);
+        var records = new List<DnsResourceRecord>(recordCount);
+        for (var i = 0; i < recordCount; i++)
         {
             var name = ReadName(packet, ref offset, depth: 0);
             if (offset + 10 > packet.Length)
@@ -76,11 +95,11 @@ internal static class DnsPacketReader
                 break;
             }
 
-            answers.Add(new DnsResourceRecord(NormalizeName(name), type, @class, ttl, packet.Slice(offset, dataLength).ToArray()));
+            records.Add(new DnsResourceRecord(NormalizeName(name), type, @class, ttl, packet.Slice(offset, dataLength).ToArray(), offset));
             offset += dataLength;
         }
 
-        return answers;
+        return records;
     }
 
     private static string ReadName(ReadOnlySpan<byte> packet, ref int offset, int depth)
@@ -91,8 +110,13 @@ internal static class DnsPacketReader
         }
 
         var labels = new List<string>();
-        while (offset < packet.Length)
+        while (true)
         {
+            if (offset >= packet.Length)
+            {
+                throw new FormatException("DNS name is truncated.");
+            }
+
             var length = packet[offset++];
             if (length == 0)
             {
@@ -107,6 +131,11 @@ internal static class DnsPacketReader
                 }
 
                 var pointer = ((length & 0x3F) << 8) | packet[offset++];
+                if (pointer >= packet.Length)
+                {
+                    throw new FormatException("DNS compression pointer points outside the packet.");
+                }
+
                 var pointerOffset = pointer;
                 labels.Add(ReadName(packet, ref pointerOffset, depth + 1).TrimEnd('.'));
                 break;

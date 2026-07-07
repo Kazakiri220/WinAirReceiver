@@ -13,6 +13,7 @@ internal sealed class DiagnosticsForm : Form
     private readonly TextBox nowPlayingTextBox;
     private readonly PictureBox artworkPictureBox;
     private readonly TextBox statusTextBox;
+    private readonly TextBox remoteControlTextBox;
     private readonly TextBox troubleshootingTextBox;
     private readonly ListView logListView;
     private byte[]? displayedArtworkBytes;
@@ -59,6 +60,7 @@ internal sealed class DiagnosticsForm : Form
 
         statusTextBox = CreateReadOnlyTextBox();
         nowPlayingTextBox = CreateReadOnlyTextBox();
+        remoteControlTextBox = CreateReadOnlyTextBox();
         artworkPictureBox = CreateArtworkPictureBox();
         troubleshootingTextBox = CreateReadOnlyTextBox();
         logListView = CreateLogListView();
@@ -68,6 +70,7 @@ internal sealed class DiagnosticsForm : Form
             Dock = DockStyle.Fill
         };
         tabs.TabPages.Add(new TabPage("Now Playing") { Controls = { CreateNowPlayingPanel() } });
+        tabs.TabPages.Add(new TabPage("Remote Control") { Controls = { remoteControlTextBox } });
         tabs.TabPages.Add(new TabPage("Status") { Controls = { statusTextBox } });
         tabs.TabPages.Add(new TabPage("Logs") { Controls = { logListView } });
         tabs.TabPages.Add(new TabPage("Troubleshooting") { Controls = { troubleshootingTextBox } });
@@ -82,6 +85,7 @@ internal sealed class DiagnosticsForm : Form
         currentSnapshot = CaptureSnapshot();
         RefreshNowPlayingControls(currentSnapshot.NowPlaying);
         statusTextBox.Text = ReceiverDiagnostics.FormatSummary(currentSnapshot);
+        remoteControlTextBox.Text = ReceiverDiagnostics.FormatRemoteControl(currentSnapshot.RemoteControl);
         troubleshootingTextBox.Text = ReceiverDiagnostics.FormatTroubleshootingHints(currentSnapshot);
         RefreshLogList();
     }
@@ -139,7 +143,7 @@ internal sealed class DiagnosticsForm : Form
         };
     }
 
-    private Control CreateNowPlayingPanel()
+    private System.Windows.Forms.Control CreateNowPlayingPanel()
     {
         var panel = new TableLayoutPanel
         {

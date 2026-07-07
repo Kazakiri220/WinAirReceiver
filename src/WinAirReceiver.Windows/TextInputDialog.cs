@@ -5,9 +5,11 @@ namespace WinAirReceiver.Windows;
 internal sealed class TextInputDialog : Form
 {
     private readonly TextBox textBox;
+    private readonly bool trimValue;
 
-    public TextInputDialog(string title, string labelText, string initialValue)
+    public TextInputDialog(string title, string labelText, string initialValue, bool useSystemPasswordChar = false, bool trimValue = true)
     {
+        this.trimValue = trimValue;
         Text = title;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterScreen;
@@ -27,7 +29,8 @@ internal sealed class TextInputDialog : Form
         {
             Location = new Point(12, 38),
             Size = new Size(396, 23),
-            Text = initialValue
+            Text = initialValue,
+            UseSystemPasswordChar = useSystemPasswordChar
         };
 
         var okButton = new Button
@@ -54,7 +57,7 @@ internal sealed class TextInputDialog : Form
         CancelButton = cancelButton;
     }
 
-    public string Value => textBox.Text.Trim();
+    public string Value => trimValue ? textBox.Text.Trim() : textBox.Text;
 
     protected override void OnShown(EventArgs e)
     {

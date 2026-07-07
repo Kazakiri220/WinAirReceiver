@@ -10,6 +10,11 @@ public static class JsonLineLogFormatter
 
     public static string Format(StructuredLogEvent logEvent)
     {
-        return JsonSerializer.Serialize(logEvent, Options);
+        return JsonSerializer.Serialize(SensitiveLogRedactor.Redact(logEvent), Options);
+    }
+
+    public static string RedactJsonLine(string line)
+    {
+        return SensitiveLogRedactor.RedactJsonLine(line);
     }
 }

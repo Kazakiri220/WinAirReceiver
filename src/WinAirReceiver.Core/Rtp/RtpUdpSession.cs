@@ -5,6 +5,7 @@ using WinAirReceiver.Alac;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Raop;
+using WinAirReceiver.Rtsp;
 
 namespace WinAirReceiver.Rtp;
 
@@ -20,9 +21,11 @@ internal sealed class RtpUdpSession : IDisposable
     private readonly string? rtspRemoteIp;
     private readonly RaopAudioStreamContext? audioStream;
     private readonly IPcmAudioSink? audioSink;
+    private readonly Action<RtspRuntimeActivity>? runtimeActivitySink;
     private readonly Task[] receiverTasks;
     private int disposed;
     private long playbackProblemCount;
+    private long runtimeActivityProblemCount;
 
     public RtpUdpSession(
         UdpClient dataClient,
@@ -32,13 +35,15 @@ internal sealed class RtpUdpSession : IDisposable
         string sessionId,
         string? rtspRemoteIp,
         RaopAudioStreamContext? audioStream,
-        IPcmAudioSink? audioSink = null)
+        IPcmAudioSink? audioSink = null,
+        Action<RtspRuntimeActivity>? runtimeActivitySink = null)
     {
         this.logger = logger;
         this.sessionId = sessionId;
         this.rtspRemoteIp = rtspRemoteIp;
         this.audioStream = audioStream;
         this.audioSink = audioSink;
+        this.runtimeActivitySink = runtimeActivitySink;
 
         receiverTasks =
         [
@@ -120,6 +125,7 @@ internal sealed class RtpUdpSession : IDisposable
                 }
 
                 packetCount++;
+                NotifyRuntimeActivity(channel);
                 var audioResult = ProcessAudioPacket(channel, result.Buffer);
                 if (ShouldLogPacket(packetCount))
                 {
@@ -170,6 +176,30 @@ internal sealed class RtpUdpSession : IDisposable
                 ["localPort"] = localPort,
                 ["packetCount"] = packetCount
             }, sessionId, rtspRemoteIp);
+        }
+    }
+
+    private void NotifyRuntimeActivity(string channel)
+    {
+        if (channel != "data" || runtimeActivitySink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            runtimeActivitySink(new RtspRuntimeActivity("rtp_data_packet", DateTimeOffset.UtcNow));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            var problemCount = Interlocked.Increment(ref runtimeActivityProblemCount);
+            if (ShouldLogPacket(problemCount))
+            {
+                logger.Log("warning", LogStages.Rtp, "rtp_runtime_activity_sink_failed", new Dictionary<string, object?>
+                {
+                    ["message"] = ex.Message
+                }, sessionId, rtspRemoteIp);
+            }
         }
     }
 

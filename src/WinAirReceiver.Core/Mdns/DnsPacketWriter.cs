@@ -2,6 +2,7 @@
 
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace WinAirReceiver.Mdns;
@@ -60,11 +61,47 @@ internal sealed class DnsPacketWriter
 
     public void AddA(string name, IPAddress address, uint ttl)
     {
+        if (address.AddressFamily != AddressFamily.InterNetwork)
+        {
+            throw new ArgumentException("DNS A records require an IPv4 address.", nameof(address));
+        }
+
         WriteRecordHeader(name, type: 1, @class: 0x8001, ttl);
         var bytes = address.GetAddressBytes();
         WriteUInt16((ushort)bytes.Length);
         stream.Write(bytes);
         answerCount++;
+    }
+
+    public void AddAaaa(string name, IPAddress address, uint ttl)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            throw new ArgumentException("DNS AAAA records require an IPv6 address.", nameof(address));
+        }
+
+        WriteRecordHeader(name, type: 28, @class: 0x8001, ttl);
+        var bytes = address.GetAddressBytes();
+        WriteUInt16((ushort)bytes.Length);
+        stream.Write(bytes);
+        answerCount++;
+    }
+
+    public void AddAddress(string name, IPAddress address, uint ttl)
+    {
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            AddA(name, address, ttl);
+            return;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            AddAaaa(name, address, ttl);
+            return;
+        }
+
+        throw new ArgumentException($"Unsupported DNS address family: {address.AddressFamily}.", nameof(address));
     }
 
     public byte[] ToArray()

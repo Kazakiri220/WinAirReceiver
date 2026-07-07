@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Configuration;
+using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Mdns;
 using WinAirReceiver.Network;
@@ -19,11 +20,15 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
     private ReceiverRuntime? runtime;
     private Task? runTask;
     private NowPlayingState nowPlaying = NowPlayingState.Empty;
+    private DacpRemoteControlStatus remoteControlStatus = DacpRemoteControlStatus.Empty;
+    private DateTimeOffset? lastRtpDataActivityAt;
     private bool disposed;
 
     public event EventHandler? StateChanged;
 
     public event EventHandler? NowPlayingChanged;
+
+    public event EventHandler? RemoteControlChanged;
 
     public ReceiverHostState State { get; private set; } = ReceiverHostState.Stopped;
 
@@ -33,6 +38,17 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
     public IPAddress? LocalAddress { get; private set; }
 
+    public DateTimeOffset? LastRtpDataActivityAt
+    {
+        get
+        {
+            lock (gate)
+            {
+                return lastRtpDataActivityAt;
+            }
+        }
+    }
+
     public NowPlayingState NowPlaying
     {
         get
@@ -40,6 +56,17 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             lock (gate)
             {
                 return nowPlaying.Snapshot();
+            }
+        }
+    }
+
+    public DacpRemoteControlStatus RemoteControlStatus
+    {
+        get
+        {
+            lock (gate)
+            {
+                return remoteControlStatus;
             }
         }
     }
@@ -60,10 +87,13 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             LocalAddress = null;
             LogPath = null;
             nowPlaying = NowPlayingState.Empty;
+            remoteControlStatus = DacpRemoteControlStatus.Empty;
+            lastRtpDataActivityAt = null;
         }
 
         OnStateChanged();
         OnNowPlayingChanged();
+        OnRemoteControlChanged();
 
         ReceiverRuntime? createdRuntime = null;
         try
@@ -76,9 +106,11 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 State = ReceiverHostState.Running;
                 LogPath = createdRuntime.Logger.LogPath;
                 LocalAddress = createdRuntime.LocalAddress;
+                remoteControlStatus = createdRuntime.DacpRemoteControl.Status;
             }
 
             OnStateChanged();
+            OnRemoteControlChanged();
             await Task.CompletedTask.ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or FileNotFoundException or System.ComponentModel.Win32Exception or IOException)
@@ -94,9 +126,11 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 runTask = null;
                 State = ReceiverHostState.Faulted;
                 LastError = ex.Message;
+                remoteControlStatus = DacpRemoteControlStatus.Empty;
             }
 
             OnStateChanged();
+            OnRemoteControlChanged();
         }
     }
 
@@ -143,6 +177,57 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         StopAsync().GetAwaiter().GetResult();
     }
 
+    public async Task<DacpRemoteControlResult> SendRemoteCommandAsync(
+        DacpRemoteCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+
+        ReceiverRuntime? currentRuntime;
+        lock (gate)
+        {
+            currentRuntime = runtime;
+        }
+
+        if (currentRuntime is null)
+        {
+            return DacpRemoteControlResult.Failed(command, "Receiver is not running.");
+        }
+
+        return await currentRuntime.DacpRemoteControl.SendCommandAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    public void LogStartupEvent(string level, string eventName, IReadOnlyDictionary<string, object?>? details = null)
+    {
+        ThrowIfDisposed();
+
+        ReceiverRuntime? currentRuntime;
+        lock (gate)
+        {
+            currentRuntime = runtime;
+        }
+
+        currentRuntime?.Logger.Log(level, LogStages.Startup, eventName, details);
+    }
+
+    private void HandleRtspRuntimeActivity(RtspRuntimeActivity activity)
+    {
+        if (!string.Equals(activity.Kind, "rtp_data_packet", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            if (disposed || runtime is null)
+            {
+                return;
+            }
+
+            lastRtpDataActivityAt = activity.Timestamp;
+        }
+    }
+
     private ReceiverRuntime CreateRuntime(ReceiverOptions options)
     {
         var configDirectory = string.IsNullOrWhiteSpace(options.ConfigDirectory)
@@ -153,8 +238,8 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         var logger = new WindowsStructuredLogger(configDirectory);
         try
         {
-            var candidates = NetworkInterfaceSelector.GetCandidates(options.InterfaceAddress);
-            foreach (var candidate in candidates)
+            var networkSelection = NetworkInterfaceSelector.GetSelection(options.InterfaceAddress);
+            foreach (var candidate in networkSelection.Candidates)
             {
                 logger.Log("information", LogStages.Environment, "network_interface", new Dictionary<string, object?>
                 {
@@ -162,14 +247,40 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                     ["description"] = candidate.InterfaceDescription,
                     ["id"] = candidate.InterfaceId,
                     ["address"] = candidate.Address.ToString(),
+                    ["addressFamily"] = candidate.AddressFamily.ToString(),
+                    ["interfaceIndex"] = candidate.InterfaceIndex,
                     ["selected"] = candidate.IsSelected,
                     ["reason"] = candidate.Reason
                 });
             }
 
-            var localAddress = candidates.First(static c => c.IsSelected).Address;
+            var selectedCandidate = networkSelection.PrimaryCandidate;
+            var localAddress = selectedCandidate.Address;
             var deviceId = NetworkInterfaceSelector.GetStableDeviceId(localAddress);
-            var mdnsProfile = MdnsServiceProfile.Create(deviceId, options.ReceiverName, localAddress, options.RtspPort);
+            var airPlayPasswordConfigured = !string.IsNullOrWhiteSpace(options.AirPlayPassword);
+            var mdnsProfiles = networkSelection.AdvertisedCandidates
+                .Select(candidate => MdnsServiceProfile.Create(
+                    deviceId,
+                    options.ReceiverName,
+                    candidate.Address,
+                    options.RtspPort,
+                    requiresPassword: airPlayPasswordConfigured,
+                    interfaceIndex: candidate.InterfaceIndex))
+                .ToArray();
+
+            logger.Log("information", LogStages.Startup, "network_selection", new Dictionary<string, object?>
+            {
+                ["automatic"] = networkSelection.IsAutomatic,
+                ["multiInterface"] = networkSelection.IsMultiInterface,
+                ["primaryAddress"] = localAddress.ToString(),
+                ["primaryAddressFamily"] = localAddress.AddressFamily.ToString(),
+                ["primaryInterfaceIndex"] = selectedCandidate.InterfaceIndex,
+                ["rtspListenAddress"] = networkSelection.RtspListenAddress.ToString(),
+                ["rtspListenAddressFamily"] = networkSelection.RtspListenAddress.AddressFamily.ToString(),
+                ["advertisedAddressCount"] = mdnsProfiles.Length,
+                ["advertisedAddresses"] = mdnsProfiles.Select(static profile => profile.Address.ToString()).ToArray(),
+                ["advertisedAddressFamilies"] = mdnsProfiles.Select(static profile => profile.Address.AddressFamily.ToString()).ToArray()
+            });
 
             BcryptAppleChallengeResponder? appleChallengeResponder = null;
             BcryptRaopAesKeyDecryptor? aesKeyDecryptor = null;
@@ -181,7 +292,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 aesKeyDecryptor = new BcryptRaopAesKeyDecryptor(keyBlob);
                 logger.Log("information", LogStages.Startup, "raop_key_loaded", new Dictionary<string, object?>
                 {
-                    ["keyFile"] = keyPath,
+                    ["keyFileConfigured"] = true,
                     ["bytes"] = keyBlob.Length
                 });
             }
@@ -212,8 +323,23 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 });
             }
 
-            var mdnsPublisher = new MdnsPublisher(mdnsProfile, logger);
-            var rtspServer = new RtspServer(localAddress, options.RtspPort, logger, appleChallengeResponder, aesKeyDecryptor, audioSink, this);
+            var mdnsPublishers = mdnsProfiles.Select(profile => new MdnsPublisher(profile, logger)).ToArray();
+            var dacpRemoteControl = new DacpRemoteControlService(localAddress, logger);
+            dacpRemoteControl.StatusChanged += DacpRemoteControlStatusChanged;
+            var requestAuthenticator = airPlayPasswordConfigured
+                ? new RtspDigestAuthenticator(options.AirPlayPassword!, options.ReceiverName)
+                : null;
+            var rtspServer = new RtspServer(
+                networkSelection.RtspListenAddress,
+                options.RtspPort,
+                logger,
+                appleChallengeResponder,
+                aesKeyDecryptor,
+                audioSink,
+                this,
+                dacpRemoteControl,
+                requestAuthenticator,
+                HandleRtspRuntimeActivity);
 
             logger.Log("information", LogStages.Startup, "windows_receiver_startup", new Dictionary<string, object?>
             {
@@ -221,14 +347,22 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 ["deviceId"] = deviceId,
                 ["rtspPort"] = options.RtspPort,
                 ["interfaceAddress"] = localAddress.ToString(),
+                ["interfaceAddressFamily"] = localAddress.AddressFamily.ToString(),
+                ["interfaceIndex"] = selectedCandidate.InterfaceIndex,
+                ["rtspListenAddress"] = networkSelection.RtspListenAddress.ToString(),
+                ["rtspListenAddressFamily"] = networkSelection.RtspListenAddress.AddressFamily.ToString(),
+                ["multiInterface"] = networkSelection.IsMultiInterface,
+                ["advertisedAddressCount"] = mdnsProfiles.Length,
                 ["configDirectory"] = configDirectory,
                 ["logPath"] = logger.LogPath,
-                ["instanceName"] = mdnsProfile.InstanceName,
-                ["hostName"] = mdnsProfile.HostFullName,
+                ["instanceName"] = mdnsProfiles[0].InstanceName,
+                ["hostName"] = mdnsProfiles[0].HostFullName,
                 ["appleChallengeResponder"] = appleChallengeResponder is not null,
                 ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
+                ["airPlayPasswordConfigured"] = airPlayPasswordConfigured,
                 ["pcmAudioSink"] = audioSink?.Name,
                 ["nowPlayingSink"] = true,
+                ["dacpRemoteControl"] = true,
                 ["audioOutputDeviceId"] = options.AudioOutputDeviceId,
                 ["followDefaultAudioOutputDevice"] = options.FollowDefaultAudioOutputDevice
             });
@@ -236,11 +370,12 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             return new ReceiverRuntime(
                 localAddress,
                 logger,
-                mdnsPublisher,
+                mdnsPublishers,
                 rtspServer,
                 appleChallengeResponder,
                 aesKeyDecryptor,
-                audioSink);
+                audioSink,
+                dacpRemoteControl);
         }
         catch
         {
@@ -255,8 +390,9 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         try
         {
             await Task.WhenAll(
-                runningRuntime.MdnsPublisher.RunAsync(runningRuntime.Cancellation.Token),
-                runningRuntime.RtspServer.RunAsync(runningRuntime.Cancellation.Token)).ConfigureAwait(false);
+                runningRuntime.MdnsPublishers
+                    .Select(publisher => publisher.RunAsync(runningRuntime.Cancellation.Token))
+                    .Append(runningRuntime.RtspServer.RunAsync(runningRuntime.Cancellation.Token))).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (runningRuntime.Cancellation.IsCancellationRequested)
         {
@@ -283,11 +419,14 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                     LastError = failure?.Message;
                     LocalAddress = null;
                     nowPlaying = NowPlayingState.Empty;
+                    remoteControlStatus = DacpRemoteControlStatus.Empty;
+                    lastRtpDataActivityAt = null;
                 }
             }
 
             OnStateChanged();
             OnNowPlayingChanged();
+            OnRemoteControlChanged();
         }
     }
 
@@ -336,6 +475,31 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         NowPlayingChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private void OnRemoteControlChanged()
+    {
+        RemoteControlChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void DacpRemoteControlStatusChanged(object? sender, EventArgs e)
+    {
+        if (sender is not DacpRemoteControlService dacpRemoteControl)
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            if (runtime is null || !ReferenceEquals(runtime.DacpRemoteControl, dacpRemoteControl))
+            {
+                return;
+            }
+
+            remoteControlStatus = dacpRemoteControl.Status;
+        }
+
+        OnRemoteControlChanged();
+    }
+
     private void UpdateNowPlaying(Func<NowPlayingState, NowPlayingState> update)
     {
         lock (gate)
@@ -356,19 +520,21 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         public ReceiverRuntime(
             IPAddress localAddress,
             WindowsStructuredLogger logger,
-            MdnsPublisher mdnsPublisher,
+            IReadOnlyList<MdnsPublisher> mdnsPublishers,
             RtspServer rtspServer,
             BcryptAppleChallengeResponder? appleChallengeResponder,
             BcryptRaopAesKeyDecryptor? aesKeyDecryptor,
-            IPcmAudioSink? audioSink)
+            IPcmAudioSink? audioSink,
+            DacpRemoteControlService dacpRemoteControl)
         {
             LocalAddress = localAddress;
             Logger = logger;
-            MdnsPublisher = mdnsPublisher;
+            MdnsPublishers = mdnsPublishers;
             RtspServer = rtspServer;
             AppleChallengeResponder = appleChallengeResponder;
             AesKeyDecryptor = aesKeyDecryptor;
             AudioSink = audioSink;
+            DacpRemoteControl = dacpRemoteControl;
         }
 
         public IPAddress LocalAddress { get; }
@@ -377,7 +543,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
         public WindowsStructuredLogger Logger { get; }
 
-        public MdnsPublisher MdnsPublisher { get; }
+        public IReadOnlyList<MdnsPublisher> MdnsPublishers { get; }
 
         public RtspServer RtspServer { get; }
 
@@ -387,10 +553,17 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
         public IPcmAudioSink? AudioSink { get; }
 
+        public DacpRemoteControlService DacpRemoteControl { get; }
+
         public async ValueTask DisposeAsync()
         {
             Cancellation.Cancel();
-            await MdnsPublisher.DisposeAsync().ConfigureAwait(false);
+            foreach (var publisher in MdnsPublishers)
+            {
+                await publisher.DisposeAsync().ConfigureAwait(false);
+            }
+
+            DacpRemoteControl.Dispose();
             AudioSink?.Dispose();
             AppleChallengeResponder?.Dispose();
             AesKeyDecryptor?.Dispose();

@@ -2,6 +2,7 @@
 
 using System.Net;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtp;
@@ -35,9 +36,26 @@ internal sealed class RtspSessionState : IDisposable
 
     public RaopAudioStreamContext? AudioStream { get; private set; }
 
+    public DacpRemoteControlSession? DacpRemoteControl { get; private set; }
+
+    public bool IsAuthenticated { get; private set; }
+
+    public void MarkAuthenticated()
+    {
+        IsAuthenticated = true;
+    }
+
     public void ConfigureAudioStream(RaopAudioStreamContext? audioStream)
     {
         AudioStream = audioStream;
+    }
+
+    public bool ConfigureDacpRemoteControl(DacpRemoteControlSession? remoteControl)
+    {
+        var changed = remoteControl is not null
+            && (DacpRemoteControl is null || !DacpRemoteControl.SameControlIdentity(remoteControl));
+        DacpRemoteControl = remoteControl;
+        return changed;
     }
 
     public void AllocatePorts()
@@ -48,7 +66,10 @@ internal sealed class RtspSessionState : IDisposable
         timingPort = new UdpPortLease(LocalAddress);
     }
 
-    public void StartRtpReceivers(IStructuredLogger logger, string? remoteIp)
+    public void StartRtpReceivers(
+        IStructuredLogger logger,
+        string? remoteIp,
+        Action<RtspRuntimeActivity>? runtimeActivitySink = null)
     {
         if (dataPort is null || controlPort is null || timingPort is null)
         {
@@ -56,7 +77,16 @@ internal sealed class RtspSessionState : IDisposable
         }
 
         rtpSession?.Dispose();
-        rtpSession = new RtpUdpSession(dataPort.Client, controlPort.Client, timingPort.Client, logger, SessionId, remoteIp, AudioStream, audioSink);
+        rtpSession = new RtpUdpSession(
+            dataPort.Client,
+            controlPort.Client,
+            timingPort.Client,
+            logger,
+            SessionId,
+            remoteIp,
+            AudioStream,
+            audioSink,
+            runtimeActivitySink);
     }
 
     public void Dispose()

@@ -14,6 +14,8 @@ public sealed record ReceiverOptions
 
     public string? RaopKeyFile { get; init; }
 
+    public string? AirPlayPassword { get; init; }
+
     public string? AudioOutputDeviceId { get; init; }
 
     public bool FollowDefaultAudioOutputDevice { get; init; } = true;

@@ -6,18 +6,23 @@ namespace WinAirReceiver.Raop;
 
 public sealed class BcryptAppleChallengeResponder : IAppleChallengeResponder, IDisposable
 {
-    private readonly IPAddress localAddress;
+    private readonly IPAddress fallbackLocalAddress;
     private readonly string deviceId;
     private readonly BcryptRsaPkcs1Signer signer;
 
     public BcryptAppleChallengeResponder(IPAddress localAddress, string deviceId, byte[] privateKeyBlob)
     {
-        this.localAddress = localAddress;
+        fallbackLocalAddress = localAddress;
         this.deviceId = deviceId;
         signer = new BcryptRsaPkcs1Signer(privateKeyBlob);
     }
 
     public string? CreateResponse(string challengeBase64)
+    {
+        return CreateResponse(challengeBase64, fallbackLocalAddress);
+    }
+
+    public string? CreateResponse(string challengeBase64, IPAddress localAddress)
     {
         var challengeData = AppleChallengeData.Build(challengeBase64, localAddress, deviceId);
         var signature = signer.SignRawPkcs1(challengeData);

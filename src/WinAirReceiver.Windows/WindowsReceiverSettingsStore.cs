@@ -6,6 +6,8 @@ namespace WinAirReceiver.Windows;
 
 internal sealed class WindowsReceiverSettingsStore
 {
+    public const int CurrentSettingsVersion = 2;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true
@@ -40,29 +42,78 @@ internal sealed class WindowsReceiverSettingsStore
 
         if (!File.Exists(SettingsPath))
         {
-            var created = Normalize(new WindowsReceiverSettings());
+            var created = NormalizeForSave(new WindowsReceiverSettings());
             Save(created);
-            return new WindowsReceiverSettingsLoadResult(created, Created: true);
+            return new WindowsReceiverSettingsLoadResult(created, Created: true, Migrated: false);
         }
 
         var json = File.ReadAllText(SettingsPath);
         var settings = JsonSerializer.Deserialize<WindowsReceiverSettings>(json, JsonOptions) ?? new WindowsReceiverSettings();
-        var normalized = Normalize(settings);
+        var legacyPlaintextPassword = ExtractLegacyAirPlayPassword(json);
+        var normalized = NormalizeForLoad(settings, legacyPlaintextPassword);
         Save(normalized);
-        return new WindowsReceiverSettingsLoadResult(normalized, Created: false);
+        var migrated = settings.SettingsVersion != CurrentSettingsVersion
+            || !string.IsNullOrWhiteSpace(legacyPlaintextPassword)
+            || (string.IsNullOrWhiteSpace(settings.ProtectedAirPlayPassword)
+                && !string.IsNullOrWhiteSpace(normalized.ProtectedAirPlayPassword));
+        return new WindowsReceiverSettingsLoadResult(normalized, Created: false, Migrated: migrated);
     }
 
-    public void Save(WindowsReceiverSettings settings)
+    public WindowsReceiverSettings Save(WindowsReceiverSettings settings)
     {
-        var normalized = Normalize(settings);
+        var normalized = NormalizeForSave(settings);
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath) ?? GetDefaultConfigDirectory());
         File.WriteAllText(SettingsPath, JsonSerializer.Serialize(normalized, JsonOptions));
+        return normalized;
     }
 
-    private static WindowsReceiverSettings Normalize(WindowsReceiverSettings settings)
+    public WindowsReceiverSettings Reset(string? configDirectory = null)
+    {
+        var reset = new WindowsReceiverSettings
+        {
+            ConfigDirectory = string.IsNullOrWhiteSpace(configDirectory) ? GetDefaultConfigDirectory() : configDirectory,
+            DevelopmentRaopKeyAutoDetect = false
+        };
+        var normalized = Save(reset);
+        return normalized;
+    }
+
+    private static WindowsReceiverSettings NormalizeForLoad(WindowsReceiverSettings settings, string? legacyPlaintextPassword)
+    {
+        var normalized = NormalizeNonSecret(settings);
+        var password = FirstNonWhiteSpace(legacyPlaintextPassword, settings.AirPlayPassword);
+        if (password is null
+            && !string.IsNullOrWhiteSpace(settings.ProtectedAirPlayPassword)
+            && WindowsDataProtector.TryUnprotectString(settings.ProtectedAirPlayPassword, out var unprotectedPassword))
+        {
+            password = string.IsNullOrWhiteSpace(unprotectedPassword) ? null : unprotectedPassword;
+        }
+
+        var protectedPassword = password is null ? null : WindowsDataProtector.ProtectString(password);
+        return normalized with
+        {
+            AirPlayPassword = password,
+            ProtectedAirPlayPassword = protectedPassword
+        };
+    }
+
+    private static WindowsReceiverSettings NormalizeForSave(WindowsReceiverSettings settings)
+    {
+        var normalized = NormalizeNonSecret(settings);
+        var password = string.IsNullOrWhiteSpace(settings.AirPlayPassword) ? null : settings.AirPlayPassword;
+        var protectedPassword = password is null ? null : WindowsDataProtector.ProtectString(password);
+        return normalized with
+        {
+            AirPlayPassword = password,
+            ProtectedAirPlayPassword = protectedPassword
+        };
+    }
+
+    private static WindowsReceiverSettings NormalizeNonSecret(WindowsReceiverSettings settings)
     {
         return settings with
         {
+            SettingsVersion = CurrentSettingsVersion,
             ReceiverName = string.IsNullOrWhiteSpace(settings.ReceiverName)
                 ? ReceiverDefaults.DefaultReceiverName
                 : settings.ReceiverName,
@@ -71,7 +122,10 @@ internal sealed class WindowsReceiverSettingsStore
             ConfigDirectory = string.IsNullOrWhiteSpace(settings.ConfigDirectory)
                 ? GetDefaultConfigDirectory()
                 : settings.ConfigDirectory,
-            RaopKeyFile = ResolveRaopKeyFile(settings.RaopKeyFile),
+            RaopKeyFile = ResolveRaopKeyFile(settings.RaopKeyFile, settings.DevelopmentRaopKeyAutoDetect),
+            DevelopmentRaopKeyAutoDetect = settings.DevelopmentRaopKeyAutoDetect,
+            AirPlayPassword = null,
+            ProtectedAirPlayPassword = null,
             AudioOutputDeviceId = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId)
                 ? null
                 : settings.AudioOutputDeviceId,
@@ -79,11 +133,59 @@ internal sealed class WindowsReceiverSettingsStore
         };
     }
 
-    private static string? ResolveRaopKeyFile(string? configuredPath)
+    private static string? ExtractLegacyAirPlayPassword(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (!string.Equals(property.Name, "airPlayPassword", StringComparison.OrdinalIgnoreCase)
+                    || property.Value.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var value = property.Value.GetString();
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static string? FirstNonWhiteSpace(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ResolveRaopKeyFile(string? configuredPath, bool developmentAutoDetect)
     {
         if (!string.IsNullOrWhiteSpace(configuredPath))
         {
             return configuredPath;
+        }
+
+        if (!developmentAutoDetect)
+        {
+            return null;
         }
 
         return FindDevelopmentRaopKeyFile();
@@ -116,4 +218,4 @@ internal sealed class WindowsReceiverSettingsStore
     }
 }
 
-internal sealed record WindowsReceiverSettingsLoadResult(WindowsReceiverSettings Settings, bool Created);
+internal sealed record WindowsReceiverSettingsLoadResult(WindowsReceiverSettings Settings, bool Created, bool Migrated);

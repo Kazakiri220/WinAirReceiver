@@ -114,24 +114,298 @@ Week 3 PCM diagnostic implementation is complete in code and automated tests:
   - Follow-up fixes retain the last received AirPlay volume and reapply it after `RECORD` and `FLUSH`; logs include `audio_playback_volume_applied` when retained gain is restored.
   - New automated coverage includes `RTSP ignores non-playback probe sessions` and `RTSP retained playback volume`.
   - Final follow-up manual retest `test_log(temp)\winaireceiver-windows-20260706-232703.jsonl` plus export `test_log(temp)\winaireceiver-diagnostics-20260706-232845.zip` passed by user judgment and log review: 37 metadata events, 6 distinct tracks, 16 artwork image events, 16 progress events, 98 volume events, 18 retained playback volume reapply events, 0 empty metadata events, 0 metadata parse failures, 0 playback write problems, 0 active-session replacements, 0 decode errors, and 0 RTP/RTSP/WASAPI receiver failures.
+- P3-W1 DACP remote control foundation is implemented and automated-test/build/smoke validated:
+  - Core added `WinAirReceiver.Control` models and services.
+  - `RtspServer` captures `DACP-ID` and `Active-Remote` from RTSP requests without logging their values.
+  - DACP control ownership is published only after the RTSP connection becomes the active `SETUP` playback session, so OPTIONS-only probe connections do not replace the current DACP control session.
+  - `DacpRemoteControlService` resolves matching `_dacp._tcp.local.` sender services on demand and sends DACP HTTP commands for `playpause`, `previtem`, and `nextitem`.
+  - Windows tray menu exposes `Remote control` commands for Play/Pause, Previous, and Next when a DACP session is available.
+  - Diagnostics includes a Remote Control tab and diagnostics export includes `remote-control.json` with redacted DACP state.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w1-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w1-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w1-smoke`
+    - `cmd /c tar -tf artifacts\p3w1-smoke\winaireceiver-smoke-diagnostics.zip`
+  - The smoke zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+- P3-W2 optional AirPlay password authentication is implemented and automated-test/build/smoke validated:
+  - mDNS RAOP TXT now publishes `pw=true` when an AirPlay password is configured.
+  - Core added `RtspDigestAuthenticator` and RTSP authentication plumbing.
+  - The first unauthenticated RTSP request, including `OPTIONS`, receives `401 Unauthorized` with `WWW-Authenticate: Digest realm="<receiver name>", nonce="..."` in Windows/PoC hosts.
+  - Valid MD5 Digest authorization authenticates the current RTSP TCP session; subsequent same-session requests, including Public methods, Apple-Challenge, ANNOUNCE, and SETUP, are allowed.
+  - Digest validation tolerates common AirPlay username, URI, realm, method-case, password-encoding, and Shairport4w-style uppercase intermediate-hash variants while still requiring the configured password and a fresh server nonce.
+  - Digest nonce generation now uses Shairport4w-style 32-character hex strings.
+  - Windows and PoC pass the advertised receiver name as the Digest realm for AirPlay compatibility; the Core authenticator still has a default realm for direct tests.
+  - Authentication happens before ANNOUNCE/SETUP/RECORD side effects, so unauthorized requests do not configure audio, allocate RTP ports, replace active sessions, or publish DACP state.
+  - Windows tray settings now support setting/changing and clearing the AirPlay password with masked input.
+  - Diagnostics summary/export/smoke output show only whether an AirPlay password is configured; the password itself is not exported.
+  - PoC supports `--airplay-password <value>` for manual validation.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-smoke`
+    - `cmd /c tar -tf artifacts\p3w2-smoke\winaireceiver-smoke-diagnostics.zip`
+    - `cmd /c type artifacts\p3w2-smoke\smoke-result.txt`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-auth-fix-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-auth-fix-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-auth-fix-smoke`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-digest-fallback-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-digest-fallback-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-digest-fallback-smoke`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-realm-fix-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-realm-fix-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-realm-fix-smoke`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-digest-broad-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-digest-broad-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-digest-broad-smoke`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-digest-uppercase-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-digest-uppercase-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-digest-uppercase-smoke`
+  - Follow-up manual iPhone validation initially showed `pw=true` and repeated 401 responses to unauthenticated `ANNOUNCE`, but iOS did not show a password prompt and disconnected before SETUP/RECORD. The implementation was adjusted to challenge the first RTSP request, including `OPTIONS`, and to simplify the Digest challenge header.
+  - A second manual iPhone run showed the password prompt, then Authorization-bearing `OPTIONS` requests that were rejected as `digest_response_mismatch`; safe diagnostics showed `realmLength=4`, so the host was still challenging with fixed `raop`. Windows/PoC now use the receiver name as the Digest realm, matching Shairport4w behavior.
+  - A third manual iPhone run showed `realmLength=15`, so receiver-name realm was active, but the no-qop Digest response still mismatched. The candidate set and nonce format were broadened while keeping every accepted candidate password-bearing.
+  - Later iPhone runs with test passwords `1` and `12` still stopped at Authorization-bearing `OPTIONS` with `digest_response_mismatch`. Shairport4w computes the final Digest MD5 from uppercase HA1/HA2 intermediate hex strings, so `RtspDigestAuthenticator` now accepts both lowercase standard Digest and uppercase Shairport4w-style intermediate-hash calculations.
+  - Manual iPhone validation passed on 2026-07-07 after the uppercase intermediate-hash fix:
+    - log: `test_log(temp)\winaireceiver-windows-20260707-203357.jsonl`
+    - log after password change: `test_log(temp)\winaireceiver-windows-20260707-203443.jsonl`
+    - export: `test_log(temp)\winaireceiver-diagnostics-20260707-203507.zip`
+    - user result: initial password connection succeeded, track changes behaved normally, changing the AirPlay password caused iOS to show the password prompt again, and entering the new password connected normally.
+    - log review: `203357` had 3 authentication successes, 2 ANNOUNCE/SETUP/RECORD playback sessions, 88 sampled RTP packets, and 0 warning/error events; `203443` first rejected 2 stale/cached credential attempts with redacted `digest_response_mismatch`, then authenticated successfully and completed ANNOUNCE/SETUP/RECORD with 53 sampled RTP packets and 0 playback write problems.
+- P3-W3 authorization/password log redaction and security verification is implemented and automated-test/build/smoke validated:
+  - Core added `SensitiveLogRedactor`, and `JsonLineLogFormatter` now redacts structured details before JSONL serialization.
+  - Redaction is recursive across dictionaries, arrays, and JSON lines.
+  - Covered sensitive fields include raw `Authorization`, `WWW-Authenticate`, AirPlay password fields, Digest `nonce`/`cnonce`/`response`, RAOP key file paths, key blobs, private-key/material fields, `.secrets\raop-key.b64` path tokens, and inline `Authorization:`/`password=` strings.
+  - Safe summaries such as `AirPlayPasswordConfigured`, `RaopKeyConfigured`, `hasAuthorization`, `nonceLength`, `responseLength`, counts, and byte counts remain visible.
+  - Windows diagnostics export now sanitizes `winaireceiver-*.jsonl` line by line instead of copying historical JSONL logs verbatim.
+  - Windows and PoC RAOP key-loaded startup logs no longer include the RAOP key file path; they log only `keyFileConfigured=true` and key blob byte count.
+  - Automated coverage added:
+    - `JSONL sensitive log redaction`
+    - `JSONL existing line redaction`
+    - strengthened `RTSP AirPlay password digest` check for full Digest Authorization header absence.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w3-redaction-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w3-redaction-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w3-redaction-smoke`
+    - `cmd /c tar -tf artifacts\p3w3-redaction-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Synthetic old-log export verification passed: a fake historical JSONL containing fake password, Authorization, Digest nonce/response, `WWW-Authenticate`, and `.secrets\raop-key.b64` tokens was exported as redacted content; forbidden fake tokens were absent and safe summary fields remained.
+  - At the end of P3-W3, AirPlay passwords were still stored in the local Windows settings JSON; this is superseded by P3-W4.
+- P3-W4 configuration reset and migration is implemented and automated-test/build/smoke validated:
+  - Windows settings now carry `SettingsVersion=2`.
+  - `AirPlayPassword` is runtime-only and is no longer serialized to `settings.json`.
+  - Settings JSON stores `ProtectedAirPlayPassword`, protected with Windows DPAPI for the current user/machine.
+  - `WindowsReceiverSettingsStore.LoadOrCreate()` migrates legacy plaintext `airPlayPassword` settings to DPAPI-protected `protectedAirPlayPassword` and removes the plaintext field on save.
+  - Existing protected passwords reload into runtime settings so AirPlay password authentication continues working.
+  - Clearing the AirPlay password removes both runtime and protected password state.
+  - The tray menu now has `Reset settings...`.
+  - Reset keeps the current data folder and existing logs, but restores default receiver settings and clears receiver name customization, AirPlay password, selected output device, selected RAOP key path, and development RAOP key auto-detection.
+  - Added `DevelopmentRaopKeyAutoDetect`: first-run development builds can still auto-detect the local `.secrets\raop-key.b64`, while reset disables that fallback so reset stays clean.
+  - Diagnostics summary/export now include safe settings evidence: settings version, AirPlay password configured/protected state, and development key auto-detect state. The raw protected password blob and RAOP key path are not exported.
+  - Windows smoke now includes settings migration/reset self-checks for legacy plaintext password migration, protected reload, password reset, and RAOP key path reset.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore`
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w4-settings-verify2\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w4-settings-verify2\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w4-settings-smoke2`
+    - `cmd /c tar -tf artifacts\p3w4-settings-smoke2\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result key fields: `settingsVersion=2`, `settingsMigrationSmoke=True`, `settingsMigrationMigrated=True`, `settingsMigrationPlaintextRemoved=True`, `settingsMigrationProtectedPasswordWritten=True`, `settingsMigrationReloadedProtectedPassword=True`, `settingsResetClearedPassword=True`, and `settingsResetClearedRaopKey=True`.
+  - Extra content checks passed: reset settings file had no fake plaintext password or RAOP key path tokens; diagnostics settings export had no raw protected blob or RAOP key path tokens.
+  - No iOS manual validation is required for this settings-only slice.
+- P4-W1 mDNS IPv6/AAAA protocol groundwork is implemented and automated-test/build/smoke validated:
+  - `DnsPacketWriter` can now write IPv6 AAAA records and validates address families for A/AAAA records.
+  - `DnsPacketWriter.AddAddress()` selects A or AAAA based on the profile address family.
+  - `MdnsPublisher` now treats AAAA type `28` as a relevant query type.
+  - mDNS responses now publish an A record for IPv4 profiles and an AAAA record for IPv6 profiles.
+  - Added automated coverage for IPv6 AAAA response packets and AAAA query matching.
+  - At the P4-W1 boundary, runtime mDNS sockets still used the existing IPv4 path; IPv6 socket binding and `ff02::fb` multicast membership were left for the next slice.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w1-mdns-ipv6-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w1-mdns-ipv6-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w1-mdns-ipv6-smoke`
+    - `cmd /c type artifacts\p4w1-mdns-ipv6-smoke\smoke-result.txt`
+    - `cmd /c tar -tf artifacts\p4w1-mdns-ipv6-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result: PASS; diagnostics zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+  - No iOS manual validation is required for this protocol-only slice because the live runtime path remains the already validated IPv4 path.
+- P4-W2 mDNS IPv6 runtime socket selection groundwork is implemented and automated-test/build/smoke validated:
+  - Added `ReceiverDefaults.MdnsIpv6MulticastAddress = "ff02::fb"`.
+  - `MdnsServiceProfile` now carries optional `InterfaceIndex` and preserves IPv6 address `ScopeId` when present.
+  - `MdnsPublisher` creates an IPv4 socket for IPv4 profiles and an IPv6-only UDP socket for IPv6 profiles.
+  - IPv6 mDNS uses `ff02::fb`, IPv6 multicast membership, and the selected interface index.
+  - `MdnsPublisher` resolves IPv6 interface index from explicit profile state, scoped IPv6 address, or matching local network-interface address.
+  - Added automated coverage for IPv6 interface scope preservation and IPv6 multicast endpoint construction.
+  - Windows/PoC still select IPv4 interfaces and bind RTSP on IPv4, so this does not change the user-visible iPhone playback path.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w2-mdns-ipv6-runtime-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w2-mdns-ipv6-runtime-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w2-mdns-ipv6-runtime-smoke`
+    - `cmd /c type artifacts\p4w2-mdns-ipv6-runtime-smoke\smoke-result.txt`
+    - `cmd /c tar -tf artifacts\p4w2-mdns-ipv6-runtime-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result: PASS; diagnostics zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+  - No iOS manual validation is required for this slice because the user-visible runtime path remains IPv4.
+- P4-W3 app-level IPv6 interface selection and RTSP binding is implemented and automated-test/build/smoke validated:
+  - `NetworkInterfaceSelector` now enumerates IPv4 and IPv6 unicast addresses.
+  - Explicit `--interface <ip>` accepts IPv4 or IPv6 addresses.
+  - Automatic selection still chooses the first eligible private IPv4 address; IPv6 candidates are logged with `ipv6-auto-disabled`.
+  - `NetworkInterfaceCandidate` exposes safe address-family and IPv6 interface-index summaries.
+  - Windows/PoC pass the selected IPv6 interface index into `MdnsServiceProfile.Create()`.
+  - RTSP listener logs include address family.
+  - Automated coverage verifies explicit IPv6 loopback selection and IPv6 loopback RTSP `OPTIONS`/`SETUP`/`RECORD` plus RTP UDP data reception.
+  - DACP remote control discovery remains IPv4-only in this slice; non-IPv4 local addresses now produce no DACP endpoint instead of an IPv4 socket error.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w3-ipv6-binding-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w3-ipv6-binding-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w3-ipv6-binding-smoke`
+    - `cmd /c type artifacts\p4w3-ipv6-binding-smoke\smoke-result.txt`
+    - `cmd /c tar -tf artifacts\p4w3-ipv6-binding-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result: PASS; diagnostics zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+  - No iOS manual validation is required for this slice because default user-visible behavior remains IPv4 and IPv6 behavior is only opt-in groundwork.
+- P4-W4 more complete multi-interface behavior is implemented and automated-test/build/smoke validated:
+  - `NetworkInterfaceSelection` now separates all candidates, the primary selected candidate, mDNS advertised candidates, and the RTSP listen address.
+  - Automatic mode keeps the original first eligible private IPv4 as primary and also advertises every other eligible private IPv4 interface.
+  - Explicit `--interface <ip>` remains pinned to exactly one IPv4 or IPv6 address.
+  - Automatic multi-IPv4 mode binds RTSP to `0.0.0.0:<port>`; single-candidate and explicit modes keep the selected address binding.
+  - Windows/PoC create one `MdnsPublisher` per advertised IPv4 candidate, using the same primary device id and RAOP instance identity.
+  - RTSP sessions use the accepted TCP socket's local endpoint address for Apple-Challenge response material and RTP UDP port binding.
+  - DACP sessions retain the RTSP session local address, so DACP endpoint resolution uses the interface that the sender actually connected to.
+  - Startup logs include `network_selection` with primary address, RTSP listen address, advertised address count, and multi-interface state.
+  - Automated coverage verifies automatic multi-IPv4 selection, explicit single-interface selection, wildcard RTSP Apple-Challenge local-address handling, and DACP session local-address resolution.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w4-multinet-verify\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w4-multinet-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w4-multinet-smoke`
+    - `cmd /c type artifacts\p4w4-multinet-smoke\smoke-result.txt`
+    - `cmd /c tar -tf artifacts\p4w4-multinet-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result: PASS; diagnostics zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+  - No iOS manual validation is required for this slice because automatic behavior remains IPv4-only and IPv6 remains explicit opt-in.
+- P4-W5 network-change recovery is implemented and automated-test/build/smoke validated:
+  - Windows tray host now has `NetworkChangeRecoveryService`.
+  - It subscribes to `NetworkChange.NetworkAddressChanged` and `NetworkChange.NetworkAvailabilityChanged`.
+  - Network-change bursts are debounced for 5 seconds and coalesced into one recovery request.
+  - Automatic recovery follows tray-level start intent, not only instantaneous runtime state: if the user or startup settings requested the receiver to stay running, recovery can restart from `Running`, `Stopped`, or `Faulted`.
+  - A user-stopped receiver is not restarted by a network event.
+  - RTP data activity is tracked in memory through `RtspRuntimeActivity`; no packet payloads or secrets are logged.
+  - If recovery debounce fires while the receiver is `Running` and RTP data arrived within the last 2 seconds, the restart is skipped and `network_change_recovery_skipped_active_playback` is logged.
+  - A skipped active-playback recovery schedules one `active_playback_recheck` after 5 seconds so stale playback can still trigger normal recovery.
+  - Recovery logs `network_change_recovery_requested`, stops the current runtime when appropriate, recreates it with current persisted settings, and logs `network_change_recovery_completed` after a successful restart.
+  - Concurrent network events during restart are coalesced into another recovery pass after the current pass exits.
+  - The recovery path rebuilds interface selection, mDNS publishers, RTSP listener binding, RTP UDP binding behavior, and DACP local-address routing from the current network state.
+  - PoC remains explicit-run and is not auto-restarted on system network events.
+  - Windows smoke now includes a deterministic recovery-service test that verifies two rapid synthetic changes produce one coalesced request.
+  - Windows smoke also verifies recovery policy for `Running`/`Faulted`/`Stopped` with start requested and no recovery after user stop.
+  - Manual Wi-Fi reconnect follow-up initially showed the receiver had to be manually started from the tray after reconnect. The root cause was that the first recovery implementation skipped restart if the runtime had already fallen out of `Running` by the time debounce fired. This has been fixed with the tray-level `receiverStartRequested` intent flag.
+  - Follow-up diagnostics export showed automatic recovery restarts and iOS RTSP/RTP reconnects. Remaining finding: opening Windows Wi-Fi settings can trigger short network jitter, and longer disconnect/reconnect gaps may leave iOS showing connected without audio until it reconnects/reselects. The active-playback skip is intended to avoid receiver-induced teardown during short jitter; it cannot force iOS to continue an old RTP sender session across a real network break.
+  - Final manual acceptance: the active-playback skip build still interrupted playback during Windows Wi-Fi UI/network jitter, but the impact was small. P4-W5 is accepted with this known residual behavior; treat seamless continuity across Windows Wi-Fi transitions as future network-experience work.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -p:OutDir=artifacts\windows-p4w5-netchange-build\`
+    - `cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore -p:OutDir=artifacts\windows-p4w5-netchange-recovery-fix\`
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w5-netchange-recovery-fix\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w5-netchange-recovery-fix\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w5-netchange-recovery-fix-smoke`
+    - `cmd /c type artifacts\p4w5-netchange-recovery-fix-smoke\smoke-result.txt`
+    - `cmd /c tar -tf artifacts\p4w5-netchange-recovery-fix-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result: PASS; diagnostics zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+  - No iOS manual validation is required for this slice because it is tray-host recovery plumbing; real Wi-Fi/VPN/interface transition validation remains a future manual pass.
+- P4-W6 mDNS dependency replacement audit and focused implementation hardening is implemented and automated-test/build/smoke validated:
+  - Confirmed the Core, PoC, Windows host, and Core smoke test project files have no external mDNS/DNS-SD package references.
+  - `src\WinAirReceiver.Core\Mdns` is now the explicit supported mDNS/DNS-SD path for this receiver's current RAOP advertisement and DACP query parsing needs.
+  - Dependency and decision docs now state that no external mDNS package should be added unless a future AirPlay requirement justifies it.
+  - Added an architecture smoke check that fails if Core mDNS starts referencing known external mDNS assemblies such as Makaretu, Zeroconf, or Bonjour.
+  - Hardened `DnsPacketReader` so truncated DNS names and compression pointers outside the packet produce `FormatException`.
+  - Hardened DACP mDNS response parsing so malformed multicast DNS responses are ignored instead of aborting endpoint resolution.
+  - Added smoke coverage for compressed DNS-SD resource records and invalid DNS compression pointers.
+  - Validation passed:
+    - `cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj`
+    - `cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w6-mdns-focused\`
+    - `cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w6-mdns-focused\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w6-mdns-focused-smoke`
+    - `cmd /c type artifacts\p4w6-mdns-focused-smoke\smoke-result.txt`
+    - `cmd /c tar -tf artifacts\p4w6-mdns-focused-smoke\winaireceiver-smoke-diagnostics.zip`
+  - Smoke result: PASS; diagnostics zip contains `diagnostics-summary.txt`, `troubleshooting-hints.txt`, `settings-redacted.json`, `now-playing.json`, and `remote-control.json`.
+  - No iOS manual validation is required for this slice because it does not change the default IPv4 discovery/playback policy.
+- P5-W1 release candidate verification is implemented and automated-run validated:
+  - Added `scripts\p5w1-release-verify.cmd` and `scripts\p5w1-release-verify.ps1`.
+  - The script runs Core smoke tests, redirected solution build, Windows single-file publish, smoke from the published exe, diagnostics zip content check, smoke-result field check, release file-shape check, and `git diff --check`.
+  - Default generated output is `artifacts\p5w1-release-verify\`.
+  - Successful runs write `artifacts\p5w1-release-verify\release-verification.txt`.
+  - Validation passed:
+    - `cmd /c scripts\p5w1-release-verify.cmd -NoRestore`
+  - Result: PASS.
+  - Published exe: `artifacts\p5w1-release-verify\release\win-x64\WinAirReceiver.Windows.exe`.
+  - Smoke result: `artifacts\p5w1-release-verify\smoke-config\smoke-result.txt`.
+  - Diagnostics zip: `artifacts\p5w1-release-verify\smoke-config\winaireceiver-smoke-diagnostics.zip`.
+  - `git diff --check` returned success with only existing LF/CRLF warnings.
+  - Current boundary: this is automated release-candidate verification, not a fresh-machine release smoke or published-exe iPhone playback regression.
+- P5-W2 fresh-machine-style release smoke is implemented and automated-run validated:
+  - Added `scripts\p5w2-fresh-machine-smoke.cmd` and `scripts\p5w2-fresh-machine-smoke.ps1`.
+  - Extended `WinAirReceiver.Windows.exe --smoke` with `--require-no-raop-key`.
+  - The script publishes the Windows host, copies only `WinAirReceiver.Windows.exe` to an isolated `%TEMP%` stage outside the repository tree, runs smoke from that isolated stage, and copies smoke artifacts back to `artifacts\p5w2-fresh-machine-smoke\smoke-config\`.
+  - The smoke result now reports `raopKeyConfigured`, `requireNoRaopKey`, and `requireNoRaopKeySatisfied`.
+  - The script verifies `raopKeyConfigured=False`, `requireNoRaopKey=True`, `requireNoRaopKeySatisfied=True`, settings migration/reset fields, network-change recovery fields, diagnostics zip shape, and absence of repository-local `.secrets` / `raop-key.b64` references in copied smoke artifacts.
+  - Successful runs write `artifacts\p5w2-fresh-machine-smoke\fresh-machine-smoke.txt`.
+  - Validation passed:
+    - `cmd /c scripts\p5w2-fresh-machine-smoke.cmd -NoRestore`
+  - Result: PASS.
+  - Published exe: `artifacts\p5w2-fresh-machine-smoke\release\win-x64\WinAirReceiver.Windows.exe`.
+  - Smoke result: `artifacts\p5w2-fresh-machine-smoke\smoke-config\smoke-result.txt`.
+  - Diagnostics zip: `artifacts\p5w2-fresh-machine-smoke\smoke-config\winaireceiver-smoke-diagnostics.zip`.
+  - Current boundary: this validates release smoke without repository-local `.secrets`, but not real iPhone playback from the published executable.
+- P5-W3 published-exe iPhone playback regression is implemented and manually/log validated:
+  - Added `scripts\p5w3-iphone-playback-regression.cmd` and `scripts\p5w3-iphone-playback-regression.ps1`.
+  - Added normal tray-host support for `--config-dir <path>` so P5-W3 can isolate settings/logs under `artifacts\p5w3-iphone-playback-regression\config` instead of `%APPDATA%\WinAirReceiver`.
+  - The script publishes unless `-SkipPublish` is used, runs the published tray exe, waits for the user to exit the tray app, then summarizes the latest JSONL log.
+  - The summary checks Apple-Challenge response, RAOP decrypt-ready session, RTSP `SETUP`/`RECORD`, decoded PCM, accepted playback, Now Playing metadata/progress/volume evidence, and absence of decode/playback/RTSP/RTP receiver failures.
+  - Validation passed:
+    - `cmd /c scripts\p5w3-iphone-playback-regression.cmd -SkipPublish -PrepareOnly -PublishDir artifacts\p5w2-fresh-machine-smoke\release\win-x64 -ArtifactsDir artifacts\p5w3-iphone-playback-regression`
+    - `cmd /c .\.dotnet\dotnet.exe build .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj --no-restore`
+    - `cmd /c scripts\p5w3-iphone-playback-regression.cmd -NoRestore -PrepareOnly`
+  - Full publish prepare check passed and prepared `artifacts\p5w3-iphone-playback-regression\release\win-x64\WinAirReceiver.Windows.exe` plus `artifacts\p5w3-iphone-playback-regression\config`.
+  - Manual iPhone regression command passed:
+    - `cmd /c scripts\p5w3-iphone-playback-regression.cmd -SkipPublish -PublishDir "G:\git repositories\WinAirReceiver\artifacts\p5w3-iphone-playback-regression\release\win-x64" -ArtifactsDir "G:\git repositories\WinAirReceiver\artifacts\p5w3-iphone-playback-regression"`
+  - Result: PASS.
+  - Manifest: `artifacts\p5w3-iphone-playback-regression\iphone-playback-regression.txt`.
+  - Summary: `artifacts\p5w3-iphone-playback-regression\iphone-playback-regression-summary.txt`.
+  - Log: `artifacts\p5w3-iphone-playback-regression\config\winaireceiver-windows-20260708-001641.jsonl`.
+  - Diagnostics export: `artifacts\p5w3-iphone-playback-regression\config\winaireceiver-diagnostics-20260708-001729.zip`.
+  - Summary: 1 RTSP client connection, 1 Apple-Challenge response, 1 RAOP decrypt-ready session, 1 successful playback session, 71 sampled RTP data packets, 71 PCM decoded packets, 71 sampled playback accepted packets, 2 distinct tracks, 2 artwork image events, 3 progress events, 20 volume events, 0 PCM decode errors, 0 ALAC header errors, 0 playback write problems, 0 RTSP read failures, 0 RTP receiver failures, 0 receiver failures, 0 metadata parse failures.
+  - Distinct tracks observed: `IRIS OUT` / `Kenshi Yonezu` / `IRIS OUT`; `JANE DOE` / `Kenshi Yonezu/Hikaru Utada` / `JANE DOE`.
+  - Current boundary: published-exe iPhone playback regression is complete on the default IPv4 path with the current local RAOP key development setup.
+- P5-W4 release notes and known-issues review is complete:
+  - Updated `README.md` and `README.zh-CN.md` to match the current release-candidate state.
+  - Added `docs\release-notes.md` with included features, validation evidence, known issues, and current boundaries.
+  - Added `docs\p5-week4-status.md`.
+  - Marked the final P5 roadmap item complete.
+  - Known issues explicitly captured: AirPlay 1 audio only, no AirPlay 2/video/mirroring/DRM, default IPv4 path only, IPv6 opt-in until real iOS IPv6 validation, compatible local RAOP key requirement for current development/test playback, one active sender, DACP sender dependency, firewall/mDNS multicast discovery risks, Wi-Fi/network transition limitations, and residual output-device hardware stress-test risk.
+  - Validation passed:
+    - `cmd /c git diff --check`
+  - Result: PASS with only existing LF/CRLF warnings.
 
 Key implementation files:
+- src/WinAirReceiver.Core/Mdns/DnsPacketWriter.cs
+- src/WinAirReceiver.Core/Mdns/DnsPacketReader.cs
 - src/WinAirReceiver.Core/Mdns/MdnsPublisher.cs
+- src/WinAirReceiver.Core/Mdns/MdnsServiceProfile.cs
+- src/WinAirReceiver.Core/Network/NetworkInterfaceCandidate.cs
+- src/WinAirReceiver.Core/Network/NetworkInterfaceSelection.cs
+- src/WinAirReceiver.Core/Network/NetworkInterfaceSelector.cs
+- src/WinAirReceiver.Core/Diagnostics/SensitiveLogRedactor.cs
+- src/WinAirReceiver.Core/Diagnostics/JsonLineLogFormatter.cs
+- src/WinAirReceiver.Core/Rtsp/IRtspRequestAuthenticator.cs
+- src/WinAirReceiver.Core/Rtsp/RtspAuthenticationResult.cs
+- src/WinAirReceiver.Core/Rtsp/RtspDigestAuthenticator.cs
 - src/WinAirReceiver.Core/Rtsp/RtspServer.cs
+- src/WinAirReceiver.Core/Rtsp/RtspSessionState.cs
 - src/WinAirReceiver.Core/Alac/*
 - src/WinAirReceiver.Core/Audio/IPcmAudioSink.cs
 - src/WinAirReceiver.Core/Audio/WasapiSharedAudioSink.cs
 - src/WinAirReceiver.Core/Audio/WasapiAudioDeviceEnumerator.cs
 - src/WinAirReceiver.Core/Audio/WasapiSharedAudioSinkOptions.cs
+- src/WinAirReceiver.Core/Control/*
 - src/WinAirReceiver.Core/Playback/*
 - src/WinAirReceiver.Core/Raop/*
 - src/WinAirReceiver.Core/Rtp/RtpPacketHeader.cs
 - src/WinAirReceiver.Core/Rtp/RtpUdpSession.cs
+- src/WinAirReceiver.Poc/Cli/PocCommandLine.cs
 - src/WinAirReceiver.Poc/Program.cs
 - src/WinAirReceiver.Windows/Program.cs
 - src/WinAirReceiver.Windows/WindowsSmokeCommand.cs
+- src/WinAirReceiver.Windows/NetworkChangeRecoveryPolicy.cs
+- src/WinAirReceiver.Windows/NetworkChangeRecoveryRequest.cs
+- src/WinAirReceiver.Windows/NetworkChangeRecoveryService.cs
 - src/WinAirReceiver.Windows/TrayApplicationContext.cs
 - src/WinAirReceiver.Windows/ReceiverHost.cs
+- src/WinAirReceiver.Windows/WindowsDataProtector.cs
 - src/WinAirReceiver.Windows/TextInputDialog.cs
 - src/WinAirReceiver.Windows/DiagnosticsForm.cs
 - src/WinAirReceiver.Windows/DiagnosticsLogExporter.cs
@@ -144,9 +418,17 @@ Key implementation files:
 - scripts/week5-summarize-lifecycle-logs.cmd
 - scripts/p1w4-publish-windows.cmd
 - scripts/p1w4-release-smoke.cmd
+- scripts/p5w1-release-verify.cmd
+- scripts/p5w1-release-verify.ps1
+- scripts/p5w2-fresh-machine-smoke.cmd
+- scripts/p5w2-fresh-machine-smoke.ps1
+- scripts/p5w3-iphone-playback-regression.cmd
+- scripts/p5w3-iphone-playback-regression.ps1
 - scripts/p2w2-summarize-now-playing-logs.cmd
 - tests/WinAirReceiver.Core.Tests/ParserSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/RtspIntegrationSmokeTests.cs
+- tests/WinAirReceiver.Core.Tests/MdnsSmokeTests.cs
+- tests/WinAirReceiver.Core.Tests/NetworkSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/AlacTestFrames.cs
 - docs/week1-status.md
 - docs/week2-status.md
@@ -159,6 +441,21 @@ Key implementation files:
 - docs/p1-week4-status.md
 - docs/p2-week1-status.md
 - docs/p2-week2-status.md
+- docs/p3-week1-status.md
+- docs/p3-week2-status.md
+- docs/p3-week3-status.md
+- docs/p3-week4-status.md
+- docs/p4-week1-status.md
+- docs/p4-week2-status.md
+- docs/p4-week3-status.md
+- docs/p4-week4-status.md
+- docs/p4-week5-status.md
+- docs/p4-week6-status.md
+- docs/p5-week1-status.md
+- docs/p5-week2-status.md
+- docs/p5-week3-status.md
+- docs/p5-week4-status.md
+- docs/release-notes.md
 - docs/roadmap.md
 
 Validation already run:
@@ -213,6 +510,40 @@ Validation already run:
 - cmd /c scripts\week5-test.cmd -Interface 127.0.0.1 -RtspPort 5062 -ConfigDir .\logs\week5-script-smoke -RunSeconds 1 -SkipBuild -SkipSummary -StopExisting
 - cmd /c scripts\week5-summarize-lifecycle-logs.cmd -LogDir .\logs\week5-lifecycle
 - cmd /c scripts\p2w2-summarize-now-playing-logs.cmd -LogFile "test_log(temp)\winaireceiver-windows-20260706-232703.jsonl" -AllowMetadataProblems
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w1-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w1-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w1-smoke
+- cmd /c tar -tf artifacts\p3w1-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-smoke
+- cmd /c tar -tf artifacts\p3w2-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c type artifacts\p3w2-smoke\smoke-result.txt
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-auth-fix-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-auth-fix-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-auth-fix-smoke
+- cmd /c tar -tf artifacts\p3w2-auth-fix-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c type artifacts\p3w2-auth-fix-smoke\smoke-result.txt
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-digest-fallback-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-digest-fallback-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-digest-fallback-smoke
+- cmd /c tar -tf artifacts\p3w2-digest-fallback-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c type artifacts\p3w2-digest-fallback-smoke\smoke-result.txt
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-realm-fix-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-realm-fix-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-realm-fix-smoke
+- cmd /c tar -tf artifacts\p3w2-realm-fix-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c type artifacts\p3w2-realm-fix-smoke\smoke-result.txt
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p3w2-digest-broad-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p3w2-digest-broad-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p3w2-digest-broad-smoke
+- cmd /c tar -tf artifacts\p3w2-digest-broad-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c type artifacts\p3w2-digest-broad-smoke\smoke-result.txt
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w1-mdns-ipv6-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w1-mdns-ipv6-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w1-mdns-ipv6-smoke
+- cmd /c type artifacts\p4w1-mdns-ipv6-smoke\smoke-result.txt
+- cmd /c tar -tf artifacts\p4w1-mdns-ipv6-smoke\winaireceiver-smoke-diagnostics.zip
+- cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+- cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-p4w2-mdns-ipv6-runtime-verify\
+- cmd /c .\.dotnet\dotnet.exe src\WinAirReceiver.Windows\artifacts\solution-p4w2-mdns-ipv6-runtime-verify\WinAirReceiver.Windows.dll --smoke --config-dir artifacts\p4w2-mdns-ipv6-runtime-smoke
+- cmd /c type artifacts\p4w2-mdns-ipv6-runtime-smoke\smoke-result.txt
+- cmd /c tar -tf artifacts\p4w2-mdns-ipv6-runtime-smoke\winaireceiver-smoke-diagnostics.zip
 - .\scripts\week3-test.ps1 -Interface 127.0.0.1 -RtspPort 5057 -ConfigDir .\logs\week4-wasapi-smoke -RunSeconds 1 -SkipSummary
 - manual iPhone RTP reception test passed
 - manual iPhone AES/ALAC diagnostic test passed
@@ -239,6 +570,21 @@ Important current boundary:
 - The previous WASAPI startup/burst buffering issue has been addressed in code and user follow-up testing reported no perceived startup stutter.
 - P1 first usable release is complete enough to proceed to P2. Published exe iPhone playback and diagnostics export passed manually. Real output-device physical unplug/replug recovery is not exhaustively stress-tested; keep it as a residual release-validation risk.
 - P2 Playback Experience is complete enough to proceed to P3. P2-W1 and P2-W2 are implemented, automated-test validated, and manually/log validated with real iPhone media. The final 2026-07-06 23:27 follow-up retest showed the volume/session fixes behaving normally.
+- P3-W1 DACP remote control is implemented and automated-test/build/smoke validated. Real iPhone tray command behavior still needs manual validation with active playback because DACP endpoint discovery depends on the sender advertising `_dacp._tcp.local.` while the AirPlay route is active.
+- P3-W2 optional AirPlay password is implemented and automated-test/build/smoke/manual-iPhone validated, including the uppercase intermediate-hash Digest compatibility case. Manual validation passed for password prompt, correct-password playback, track changes, password changes re-prompting, and stale/cached credential rejection with redacted logs.
+- P3-W3 authorization/password log redaction and security verification is implemented and automated-test/build/smoke validated. Local JSONL writing and diagnostics-exported historical JSONL logs share the same redaction safety net.
+- P3-W4 configuration reset and migration is implemented and automated-test/build/smoke validated. AirPlay passwords are protected at rest with Windows DPAPI and legacy plaintext settings are migrated. Real tray menu reset click behavior has not been manually exercised, but the store migration/reset path is covered by Windows smoke.
+- P4-W1 mDNS IPv6/AAAA protocol groundwork is implemented and automated-test/build/smoke validated. That slice added protocol-level AAAA support and was followed by P4-W2 socket groundwork.
+- P4-W2 mDNS IPv6 runtime socket selection groundwork is implemented and automated-test/build/smoke validated. `MdnsPublisher` can create IPv6-only mDNS sockets for IPv6 profiles using `ff02::fb` plus an interface index, but Windows/PoC still select IPv4 interfaces and RTSP remains on the existing IPv4 path.
+- P4-W3 app-level IPv6 interface selection and RTSP binding is implemented and automated-test/build/smoke validated. Explicit IPv6 selection is available, RTSP/RTP IPv6 loopback binding is covered, and automatic Windows/PoC selection still keeps the validated IPv4 path. DACP discovery remains IPv4-only.
+- P4-W4 more complete multi-interface behavior is implemented and automated-test/build/smoke validated. Automatic mode now publishes the same RAOP receiver on every eligible private IPv4 interface and binds RTSP to `0.0.0.0` only when multiple IPv4 publish candidates exist. Apple-Challenge, RTP UDP binding, and DACP endpoint resolution use the accepted RTSP connection's local address. IPv6 remains explicit opt-in; network-change recovery is covered by P4-W5.
+- P4-W5 network-change recovery is implemented and automated-test/build/smoke/manual-accepted. The Windows tray host debounces Windows network address/availability events, restarts the receiver when start intent is active even if the runtime fell to `Stopped` or `Faulted`, skips restart during recent active RTP data to reduce Windows Wi-Fi UI jitter interruptions, and rebuilds mDNS/RTSP/RTP/DACP network state from current settings. PoC remains explicit-run. Known residual: Windows Wi-Fi UI/network jitter can still interrupt playback, but current impact is accepted for P4-W5.
+- P4-W6 mDNS dependency replacement audit is implemented and automated-test/build/smoke validated. There is no external mDNS/DNS-SD dependency; the focused in-repo implementation covers current RAOP advertisement and DACP parsing needs, with hardened DNS compression parsing. Default discovery/playback remains on the validated IPv4 path, and IPv6 remains explicit opt-in.
+- IPv6 real-device validation is intentionally skipped for now. The user's current `ipconfig /all` showed the active `WLAN` adapter has IPv4 `192.168.50.194` but no `fe80::...%scope` link-local IPv6 address; only Hyper-V/VMware virtual adapters have link-local IPv6, which is not useful for iPhone Wi-Fi AirPlay discovery. Do not enable default IPv6 discovery/playback from this environment.
+- P5-W1 release candidate verification is implemented and automated-run validated. `scripts\p5w1-release-verify.cmd -NoRestore` now runs tests, build, publish, published-exe smoke, diagnostics zip checks, smoke-result checks, release file-shape checks, and `git diff --check`. The latest run passed and wrote `artifacts\p5w1-release-verify\release-verification.txt`.
+- P5-W2 fresh-machine-style release smoke is implemented and automated-run validated. `scripts\p5w2-fresh-machine-smoke.cmd -NoRestore` publishes the Windows host, copies only the published exe into an isolated `%TEMP%` stage outside the repository tree, runs smoke with `--require-no-raop-key`, and verifies `raopKeyConfigured=False`, `requireNoRaopKeySatisfied=True`, diagnostics zip shape, and absence of repository-local `.secrets` / `raop-key.b64` references in copied smoke artifacts. The latest run passed and wrote `artifacts\p5w2-fresh-machine-smoke\fresh-machine-smoke.txt`.
+- P5-W3 published-exe iPhone playback regression is manually/log validated. The run used `scripts\p5w3-iphone-playback-regression.cmd -SkipPublish -PublishDir "G:\git repositories\WinAirReceiver\artifacts\p5w3-iphone-playback-regression\release\win-x64" -ArtifactsDir "G:\git repositories\WinAirReceiver\artifacts\p5w3-iphone-playback-regression"`, produced `artifacts\p5w3-iphone-playback-regression\iphone-playback-regression.txt` with PASS, and exported diagnostics at `artifacts\p5w3-iphone-playback-regression\config\winaireceiver-diagnostics-20260708-001729.zip`. Summary: 1 successful playback session, 71 sampled RTP data packets, 71 decoded PCM packets, 71 playback-accepted packets, 2 distinct tracks, 0 PCM/ALAC/playback/RTSP/RTP/receiver failures.
+- P5-W4 release notes and known-issues review is complete. `README.md`, `README.zh-CN.md`, and `docs\release-notes.md` now describe the release-candidate feature set, validation evidence, and known issues. The full P0-P5 roadmap is now complete.
 - Week 5 lifecycle validation passed:
   - command: `scripts\week5-test.cmd -Interface 192.168.50.194 -ConfigDir .\logs\week5-lifecycle -RunSeconds 600 -StopExisting`
   - log: `logs\week5-lifecycle\winaireceiver-poc-20260706-000850.jsonl`
@@ -287,5 +633,5 @@ Important current boundary:
   - silent PCM packets: 18
   - interpretation: Week 3 live PCM diagnostics are complete; the fixed decoder handled playback, two track changes, pause/silence, AES decrypt, ALAC headers, and PCM reconstruction without sampled decode errors.
 
-Next task: start P3 control and security work: DACP remote control, optional AirPlay password, authorization/password log redaction, and configuration reset/migration.
+Next task: prepare final release packaging/tagging decision, or start a new post-release roadmap. Keep default IPv6 discovery/playback disabled unless a separate real iOS IPv6 validation slice is planned.
 ```

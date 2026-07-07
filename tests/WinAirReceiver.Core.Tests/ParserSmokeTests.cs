@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using WinAirReceiver.Alac;
+using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
@@ -41,6 +42,193 @@ public static class ParserSmokeTests
             && request.GetHeader("Content-Type") == "image/jpeg"
             && request.BodyBytes.SequenceEqual(body);
     }
+
+    public static bool AuthenticatesDigestQopAuth()
+    {
+        const string password = "digest-password";
+        const string username = "iTunes";
+        const string realm = "raop";
+        const string method = "ANNOUNCE";
+        const string uri = "rtsp://127.0.0.1/stream";
+        const string nonceCount = "00000001";
+        const string clientNonce = "abcdef0123456789";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{nonceCount}:{clientNonce}:auth:{ha2}");
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", qop=auth, nc={nonceCount}, cnonce=\"{clientNonce}\", response=\"{response}\", algorithm=MD5"
+            },
+            []);
+
+        return authenticator.Authenticate(request).Succeeded;
+    }
+
+    public static bool AuthenticatesDigestWithAirPlayCompatibleFallbacks()
+    {
+        const string password = "digest-password";
+        const string realm = "raop";
+        const string method = "OPTIONS";
+        const string requestUri = "*";
+        const string headerUri = "rtsp://127.0.0.1/stream";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"iTunes:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{requestUri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        var request = new RtspRequest(
+            method,
+            requestUri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"AirPlay\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{headerUri}\", response=\"{response}\""
+            },
+            []);
+
+        return authenticator.Authenticate(request).Succeeded;
+    }
+
+    public static bool AuthenticatesDigestWithReceiverNameRealm()
+    {
+        const string password = "digest-password";
+        const string username = "iTunes";
+        const string realm = "Windows AirPlay";
+        const string method = "OPTIONS";
+        const string uri = "*";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{response}\""
+            },
+            []);
+
+        return authenticator.Authenticate(request).Succeeded
+            && authenticator.CreateChallengeHeader().Contains("realm=\"Windows AirPlay\"", StringComparison.Ordinal);
+    }
+
+    public static bool AuthenticatesDigestWithUppercaseIntermediateHashes()
+    {
+        const string password = "12";
+        const string username = "iPhone";
+        const string realm = "Windows AirPlay";
+        const string method = "OPTIONS";
+        const string uri = "*";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:{password}").ToUpperInvariant();
+        var ha2 = Md5Hex($"{method}:{uri}").ToUpperInvariant();
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}").ToUpperInvariant();
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{response}\""
+            },
+            []);
+
+        return authenticator.Authenticate(request).Succeeded;
+    }
+
+    public static bool FormatsStructuredLogsWithSensitiveRedaction()
+    {
+        const string password = "log-redaction-password";
+        const string nonce = "nonce-value-123";
+        const string clientNonce = "client-nonce-456";
+        const string digestResponse = "digest-response-789";
+        const string authorizationHeader = "Digest username=\"AirPlay\", realm=\"Windows AirPlay\", nonce=\"nonce-value-123\", uri=\"*\", cnonce=\"client-nonce-456\", response=\"digest-response-789\"";
+        const string privateKeyMaterial = "PRIVATEKEYMATERIAL";
+        var logEvent = new StructuredLogEvent(
+            DateTimeOffset.UtcNow,
+            "information",
+            "rtsp",
+            "session-1",
+            "127.0.0.1",
+            "security_redaction_test",
+            new Dictionary<string, object?>
+            {
+                ["Authorization"] = authorizationHeader,
+                ["AirPlayPassword"] = password,
+                ["nonce"] = nonce,
+                ["cnonce"] = clientNonce,
+                ["response"] = digestResponse,
+                ["WWW-Authenticate"] = "Digest realm=\"Windows AirPlay\", nonce=\"server-nonce-secret\"",
+                ["RaopKeyFile"] = @"G:\repo\.secrets\raop-key.b64",
+                ["privateKey"] = privateKeyMaterial,
+                ["AirPlayPasswordConfigured"] = true,
+                ["hasAuthorization"] = true,
+                ["nonceLength"] = nonce.Length,
+                ["responseLength"] = digestResponse.Length,
+                ["diagnostics"] = new Dictionary<string, object?>
+                {
+                    ["digestResponse"] = digestResponse,
+                    ["clientNonce"] = clientNonce,
+                    ["hasClientNonce"] = true,
+                    ["candidateCount"] = 4
+                },
+                ["rawLine"] = "Authorization: Basic secret-basic-token",
+                ["items"] = new object?[]
+                {
+                    new Dictionary<string, object?> { ["keyBlob"] = privateKeyMaterial },
+                    "password=inline-password"
+                }
+            });
+
+        var formatted = JsonLineLogFormatter.Format(logEvent);
+        return DoesNotContainAny(
+                formatted,
+                password,
+                nonce,
+                clientNonce,
+                digestResponse,
+                authorizationHeader,
+                "server-nonce-secret",
+                "secret-basic-token",
+                "inline-password",
+                ".secrets",
+                "raop-key.b64",
+                privateKeyMaterial)
+            && formatted.Contains(SensitiveLogRedactor.RedactedValue, StringComparison.Ordinal)
+            && formatted.Contains("AirPlayPasswordConfigured", StringComparison.Ordinal)
+            && formatted.Contains("hasAuthorization", StringComparison.Ordinal)
+            && formatted.Contains("nonceLength", StringComparison.Ordinal)
+            && formatted.Contains("responseLength", StringComparison.Ordinal);
+    }
+
+    public static bool RedactsSensitiveValuesFromExistingJsonLogLine()
+    {
+        const string rawLine = "{\"event\":\"manual\",\"details\":{\"Authorization\":\"Digest username=\\\"AirPlay\\\", nonce=\\\"json-nonce\\\", response=\\\"json-response\\\"\",\"AirPlayPassword\":\"json-password\",\"AirPlayPasswordConfigured\":true,\"nonceLength\":32,\"nested\":{\"WWW-Authenticate\":\"Digest realm=\\\"raop\\\", nonce=\\\"server-json-nonce\\\"\",\"RaopKeyFile\":\"G:\\\\repo\\\\.secrets\\\\raop-key.b64\"}}}";
+        var redacted = JsonLineLogFormatter.RedactJsonLine(rawLine);
+
+        return DoesNotContainAny(
+                redacted,
+                "json-nonce",
+                "json-response",
+                "json-password",
+                "server-json-nonce",
+                ".secrets",
+                "raop-key.b64")
+            && redacted.Contains(SensitiveLogRedactor.RedactedValue, StringComparison.Ordinal)
+            && redacted.Contains("AirPlayPasswordConfigured", StringComparison.Ordinal)
+            && redacted.Contains("nonceLength", StringComparison.Ordinal);
+    }
+
 
     public static bool ParsesSdpAttributes()
     {
@@ -310,6 +498,50 @@ public static class ParserSmokeTests
         }
 
         return bytes;
+    }
+
+    private static string Md5Hex(string value)
+    {
+        return Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+    }
+
+    private static bool DoesNotContainAny(string value, params string[] forbiddenValues)
+    {
+        return forbiddenValues.All(forbiddenValue => !value.Contains(forbiddenValue, StringComparison.Ordinal));
+    }
+
+    private static string ExtractDigestParameter(string headerValue, string parameterName)
+    {
+        var value = headerValue.Trim();
+        if (value.StartsWith("Digest ", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value["Digest ".Length..];
+        }
+
+        foreach (var part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var separator = part.IndexOf('=');
+            if (separator <= 0)
+            {
+                continue;
+            }
+
+            var name = part[..separator].Trim();
+            if (!string.Equals(name, parameterName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var parameterValue = part[(separator + 1)..].Trim();
+            if (parameterValue.Length >= 2 && parameterValue[0] == '"' && parameterValue[^1] == '"')
+            {
+                parameterValue = parameterValue[1..^1];
+            }
+
+            return parameterValue;
+        }
+
+        return string.Empty;
     }
 
     private static byte[] DmapText(string tag, string value)

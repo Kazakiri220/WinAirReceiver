@@ -64,14 +64,23 @@
 
 ## P3: Control and Security
 
-- DACP remote control: play/pause, previous, next.
-- Optional AirPlay password.
-- Authorization and password log redaction.
-- Configuration reset and migration.
+- [x] DACP remote control: play/pause, previous, next.
+- [x] Optional AirPlay password.
+- [x] Authorization and password log redaction.
+- [x] Configuration reset and migration.
 
 ## P4: Network Compatibility
 
-- IPv6.
-- More complete multi-interface behavior.
-- Network-change recovery.
-- Replace temporary mDNS dependency with a focused implementation if needed.
+- [x] mDNS IPv6/AAAA protocol groundwork.
+- [x] mDNS IPv6 runtime socket selection groundwork.
+- [x] App-level IPv6 interface selection and RTSP binding.
+- [x] More complete multi-interface behavior.
+- [x] Network-change recovery with active-playback restart suppression.
+- [x] Replace temporary mDNS dependency with a focused implementation if needed.
+
+## P5: Release Hardening
+
+- [x] Release candidate verification script for tests, build, publish, smoke, diagnostics zip, and whitespace checks.
+- [x] Fresh-machine release smoke on a Windows host without repository-local `.secrets`.
+- [x] Manual published-exe iPhone playback regression pass.
+- [x] Final user-facing release notes and known-issues review.

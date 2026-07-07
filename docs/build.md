@@ -64,3 +64,33 @@ scripts\p1w4-release-smoke.cmd
 ```
 
 The default release output is `artifacts\release\win-x64\WinAirReceiver.Windows.exe`.
+
+## Release Candidate Verification
+
+P5 release verification runs the Core smoke tests, redirected solution build, single-file Windows publish, smoke from the published executable, diagnostics zip content check, smoke-result field check, release file-shape check, and `git diff --check`.
+
+```cmd
+cmd /c scripts\p5w1-release-verify.cmd -NoRestore
+```
+
+The default verification output is `artifacts\p5w1-release-verify\`, including `release-verification.txt`.
+
+## Fresh-Machine Release Smoke
+
+P5 fresh-machine-style smoke publishes the Windows host, copies only `WinAirReceiver.Windows.exe` into an isolated `%TEMP%` stage outside the repository tree, runs smoke with `--require-no-raop-key`, and verifies that no repository-local `.secrets` RAOP key was used.
+
+```cmd
+cmd /c scripts\p5w2-fresh-machine-smoke.cmd -NoRestore
+```
+
+The default output is `artifacts\p5w2-fresh-machine-smoke\`, including `fresh-machine-smoke.txt`.
+
+## Published-Exe iPhone Playback Regression
+
+P5 published-exe playback regression is a manual iPhone pass wrapped by a repeatable script. The script publishes the Windows host, runs the published tray exe with an isolated config/log directory, waits for the tray app to exit, then summarizes the JSONL log.
+
+```cmd
+cmd /c scripts\p5w3-iphone-playback-regression.cmd -NoRestore
+```
+
+The default output is `artifacts\p5w3-iphone-playback-regression\`, including `iphone-playback-regression-summary.txt` and `iphone-playback-regression.txt` after the manual run exits.

@@ -12,6 +12,7 @@ public static class LogStages
     public const string Alac = "alac";
     public const string Audio = "audio";
     public const string Playback = "playback";
+    public const string Control = "control";
     public const string Session = "session";
     public const string Environment = "environment";
 }

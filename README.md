@@ -1,65 +1,72 @@
 # WinAirReceiver
 
-WinAirReceiver is a Windows local-network AirPlay 1 / RAOP audio receiver. The goal is to let iOS devices stream audio to a Windows PC through the system AirPlay picker.
+WinAirReceiver is a Windows local-network AirPlay 1 / RAOP audio receiver. It lets iPhone and iPad devices stream audio to a Windows PC through the system AirPlay audio picker.
 
-Status: PoC protocol and audio diagnostics through Week 3 are complete. Discovery, RTSP/RAOP handshake, RTP UDP reception, RAOP AES decrypt, ALAC frame diagnostics, and ALAC-to-PCM buffer reconstruction are implemented and manually verified with live iPhone traffic. WASAPI shared-mode playback is the next milestone.
+Current status: release-candidate hardening is complete through automated release verification, fresh-machine-style smoke, and a published-executable iPhone playback regression pass on the validated IPv4 path.
 
-## Scope
+## Features
 
-In scope for the first proof of concept:
+- Windows tray host with start/stop controls.
+- AirPlay 1 / RAOP audio receiving over the local network.
+- IPv4 mDNS/DNS-SD advertisement for `_raop._tcp.local`.
+- RTSP/RAOP handshake, RTP audio reception, AES decrypt, ALAC decode, and WASAPI shared-mode playback.
+- Receiver name, output device selection, and follow-default-output-device settings.
+- Now Playing metadata, artwork, progress, volume, and mute handling.
+- DACP remote control commands for play/pause, previous, and next when the sender advertises a DACP endpoint.
+- Optional AirPlay password with redacted authentication diagnostics.
+- Diagnostics view and diagnostics zip export with redacted settings and logs.
+- Network-change recovery in the Windows tray host.
+- Self-contained single-file `win-x64` release executable.
 
-- AirPlay 1 / RAOP audio receiver on Windows.
-- IPv4 mDNS/DNS-SD service advertisement for `_raop._tcp.local`.
-- RTSP/RAOP session handshake.
-- RTP audio packet receive path.
-- AES/ALAC decode path.
-- WASAPI shared-mode playback.
-- Structured JSONL diagnostics.
-- One active sender at a time; a new sender replaces the current session.
+## Current Boundaries
 
-Out of scope for the first proof of concept:
+- AirPlay 1 / RAOP audio only.
+- No AirPlay 2, video playback, screen mirroring, DRM playback, web receiver mode, cloud relay, NAT traversal, or remote accounts.
+- The default discovery and playback path is IPv4. IPv6 support is implemented as groundwork and explicit opt-in only; it is not enabled by default.
+- One active sender is supported at a time.
+- Current development/test playback requires a compatible local RAOP key file to be configured. The fresh-machine smoke path intentionally verifies that repository-local `.secrets` material is not picked up outside the development tree.
 
-- AirPlay 2.
-- Video, screen mirroring, or DRM playback.
-- Web receiver mode.
-- Cloud relay, NAT traversal, or remote accounts.
-- Metadata, artwork, DACP remote control, password protection, and IPv6.
+See [docs/release-notes.md](docs/release-notes.md) for release notes and known issues.
 
-## Technology
+## Build And Verify
 
-- Language: C#.
-- Target framework: .NET 10 LTS.
-- Initial distribution goal: `win-x64` self-contained single-file executable.
-- Core architecture: protocol core library plus host applications.
+This repository targets .NET 10. With the local SDK installed:
+
+```cmd
+cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+cmd /c scripts\p5w1-release-verify.cmd -NoRestore
+```
+
+Fresh-machine-style release smoke:
+
+```cmd
+cmd /c scripts\p5w2-fresh-machine-smoke.cmd -NoRestore
+```
+
+Published-exe iPhone playback regression harness:
+
+```cmd
+cmd /c scripts\p5w3-iphone-playback-regression.cmd -NoRestore -PrepareOnly
+```
 
 ## Repository Layout
 
 ```text
 src/
-  WinAirReceiver.Core/      Protocol, session, config, logging contracts.
+  WinAirReceiver.Core/      Protocol, audio, networking, diagnostics, playback, and control core.
   WinAirReceiver.Poc/       Command-line proof-of-concept host.
-  WinAirReceiver.Windows/   Future tray application host.
+  WinAirReceiver.Windows/   Windows tray host.
 
 tests/
   WinAirReceiver.Core.Tests/
 
 docs/
-  decisions.md
   roadmap.md
-  poc-test-plan.md
-  legal-notes.md
   build.md
-```
-
-## Build
-
-This repository targets .NET 10. With the local SDK installed, run:
-
-```powershell
-.\.dotnet\dotnet.exe build .\WinAirReceiver.sln
-.\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
+  release-notes.md
+  legal-notes.md
 ```
 
 ## License
 
-GPL-3.0-or-later. See `LICENSE` and `docs/legal-notes.md`.
+GPL-3.0-or-later. See [LICENSE](LICENSE) and [docs/legal-notes.md](docs/legal-notes.md).

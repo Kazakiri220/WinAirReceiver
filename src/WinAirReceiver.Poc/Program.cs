@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using WinAirReceiver.Audio;
+using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Mdns;
 using WinAirReceiver.Network;
@@ -12,6 +13,8 @@ using WinAirReceiver.Rtsp;
 BcryptAppleChallengeResponder? appleChallengeResponder = null;
 BcryptRaopAesKeyDecryptor? aesKeyDecryptor = null;
 IPcmAudioSink? audioSink = null;
+DacpRemoteControlService? dacpRemoteControl = null;
+MdnsPublisher[]? mdnsPublishers = null;
 
 try
 {
@@ -32,8 +35,8 @@ try
         cancellation.CancelAfter(TimeSpan.FromSeconds(runSeconds));
     }
 
-    var candidates = NetworkInterfaceSelector.GetCandidates(options.InterfaceAddress);
-    foreach (var candidate in candidates)
+    var networkSelection = NetworkInterfaceSelector.GetSelection(options.InterfaceAddress);
+    foreach (var candidate in networkSelection.Candidates)
     {
         logger.Log("information", LogStages.Environment, "network_interface", new Dictionary<string, object?>
         {
@@ -41,14 +44,40 @@ try
             ["description"] = candidate.InterfaceDescription,
             ["id"] = candidate.InterfaceId,
             ["address"] = candidate.Address.ToString(),
+            ["addressFamily"] = candidate.AddressFamily.ToString(),
+            ["interfaceIndex"] = candidate.InterfaceIndex,
             ["selected"] = candidate.IsSelected,
             ["reason"] = candidate.Reason
         });
     }
 
-    var localAddress = candidates.First(static c => c.IsSelected).Address;
+    var selectedCandidate = networkSelection.PrimaryCandidate;
+    var localAddress = selectedCandidate.Address;
     var deviceId = NetworkInterfaceSelector.GetStableDeviceId(localAddress);
-    var mdnsProfile = MdnsServiceProfile.Create(deviceId, options.ReceiverName, localAddress, options.RtspPort);
+    var airPlayPasswordConfigured = !string.IsNullOrWhiteSpace(options.AirPlayPassword);
+    var mdnsProfiles = networkSelection.AdvertisedCandidates
+        .Select(candidate => MdnsServiceProfile.Create(
+            deviceId,
+            options.ReceiverName,
+            candidate.Address,
+            options.RtspPort,
+            requiresPassword: airPlayPasswordConfigured,
+            interfaceIndex: candidate.InterfaceIndex))
+        .ToArray();
+
+    logger.Log("information", LogStages.Startup, "network_selection", new Dictionary<string, object?>
+    {
+        ["automatic"] = networkSelection.IsAutomatic,
+        ["multiInterface"] = networkSelection.IsMultiInterface,
+        ["primaryAddress"] = localAddress.ToString(),
+        ["primaryAddressFamily"] = localAddress.AddressFamily.ToString(),
+        ["primaryInterfaceIndex"] = selectedCandidate.InterfaceIndex,
+        ["rtspListenAddress"] = networkSelection.RtspListenAddress.ToString(),
+        ["rtspListenAddressFamily"] = networkSelection.RtspListenAddress.AddressFamily.ToString(),
+        ["advertisedAddressCount"] = mdnsProfiles.Length,
+        ["advertisedAddresses"] = mdnsProfiles.Select(static profile => profile.Address.ToString()).ToArray(),
+        ["advertisedAddressFamilies"] = mdnsProfiles.Select(static profile => profile.Address.AddressFamily.ToString()).ToArray()
+    });
 
     if (!string.IsNullOrWhiteSpace(options.RaopKeyFile))
     {
@@ -58,7 +87,7 @@ try
         aesKeyDecryptor = new BcryptRaopAesKeyDecryptor(keyBlob);
         logger.Log("information", LogStages.Startup, "raop_key_loaded", new Dictionary<string, object?>
         {
-            ["keyFile"] = keyPath,
+            ["keyFileConfigured"] = true,
             ["bytes"] = keyBlob.Length
         });
     }
@@ -93,17 +122,37 @@ try
         ["deviceId"] = deviceId,
         ["rtspPort"] = options.RtspPort,
         ["interfaceAddress"] = localAddress.ToString(),
+        ["interfaceAddressFamily"] = localAddress.AddressFamily.ToString(),
+        ["interfaceIndex"] = selectedCandidate.InterfaceIndex,
+        ["rtspListenAddress"] = networkSelection.RtspListenAddress.ToString(),
+        ["rtspListenAddressFamily"] = networkSelection.RtspListenAddress.AddressFamily.ToString(),
+        ["multiInterface"] = networkSelection.IsMultiInterface,
+        ["advertisedAddressCount"] = mdnsProfiles.Length,
         ["configDirectory"] = options.ConfigDirectory,
         ["logPath"] = logger.LogPath,
-        ["instanceName"] = mdnsProfile.InstanceName,
-        ["hostName"] = mdnsProfile.HostFullName,
+        ["instanceName"] = mdnsProfiles[0].InstanceName,
+        ["hostName"] = mdnsProfiles[0].HostFullName,
         ["appleChallengeResponder"] = appleChallengeResponder is not null,
         ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
-        ["pcmAudioSink"] = audioSink?.Name
+        ["airPlayPasswordConfigured"] = airPlayPasswordConfigured,
+        ["pcmAudioSink"] = audioSink?.Name,
+        ["dacpRemoteControl"] = true
     });
 
-    await using var mdnsPublisher = new MdnsPublisher(mdnsProfile, logger);
-    var rtspServer = new RtspServer(localAddress, options.RtspPort, logger, appleChallengeResponder, aesKeyDecryptor, audioSink);
+    mdnsPublishers = mdnsProfiles.Select(profile => new MdnsPublisher(profile, logger)).ToArray();
+    dacpRemoteControl = new DacpRemoteControlService(localAddress, logger);
+    var requestAuthenticator = airPlayPasswordConfigured
+        ? new RtspDigestAuthenticator(options.AirPlayPassword!, options.ReceiverName)
+        : null;
+    var rtspServer = new RtspServer(
+        networkSelection.RtspListenAddress,
+        options.RtspPort,
+        logger,
+        appleChallengeResponder,
+        aesKeyDecryptor,
+        audioSink,
+        dacpRemoteControlSink: dacpRemoteControl,
+        requestAuthenticator: requestAuthenticator);
 
     logger.Log("information", LogStages.Startup, "poc_running", new Dictionary<string, object?>
     {
@@ -111,8 +160,9 @@ try
     });
 
     await Task.WhenAll(
-        mdnsPublisher.RunAsync(cancellation.Token),
-        rtspServer.RunAsync(cancellation.Token)).ConfigureAwait(false);
+        mdnsPublishers
+            .Select(publisher => publisher.RunAsync(cancellation.Token))
+            .Append(rtspServer.RunAsync(cancellation.Token))).ConfigureAwait(false);
 
     logger.Log("information", LogStages.Startup, "poc_stopped");
 }
@@ -132,7 +182,16 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 }
 finally
 {
+    if (mdnsPublishers is not null)
+    {
+        foreach (var publisher in mdnsPublishers)
+        {
+            await publisher.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     audioSink?.Dispose();
+    dacpRemoteControl?.Dispose();
     appleChallengeResponder?.Dispose();
     aesKeyDecryptor?.Dispose();
 }

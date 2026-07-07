@@ -2,6 +2,7 @@
 
 using System.Text;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Control;
 using WinAirReceiver.Network;
 using WinAirReceiver.Playback;
 
@@ -54,7 +55,8 @@ internal static class ReceiverDiagnostics
             networkError,
             audioDevices,
             audioDeviceError,
-            receiverHost.NowPlaying);
+            receiverHost.NowPlaying,
+            receiverHost.RemoteControlStatus);
     }
 
     public static string FormatSummary(ReceiverDiagnosticsSnapshot snapshot)
@@ -64,6 +66,7 @@ internal static class ReceiverDiagnostics
         builder.AppendLine();
         builder.AppendLine($"Captured: {snapshot.CapturedAt:yyyy-MM-dd HH:mm:ss zzz}");
         builder.AppendLine($"State: {snapshot.State}");
+        builder.AppendLine($"Settings version: {snapshot.Settings.SettingsVersion}");
         builder.AppendLine($"Receiver name: {snapshot.Settings.ReceiverName}");
         builder.AppendLine($"RTSP port: {snapshot.Settings.RtspPort}");
         builder.AppendLine($"Selected interface: {snapshot.LocalAddress?.ToString() ?? "(not running)"}");
@@ -72,7 +75,11 @@ internal static class ReceiverDiagnostics
         builder.AppendLine($"Settings file: {snapshot.SettingsPath}");
         builder.AppendLine($"Current log: {snapshot.LogPath ?? "(none)"}");
         builder.AppendLine($"RAOP key configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.RaopKeyFile)}");
+        builder.AppendLine($"Development RAOP key auto-detect: {snapshot.Settings.DevelopmentRaopKeyAutoDetect}");
+        builder.AppendLine($"AirPlay password configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.AirPlayPassword)}");
+        builder.AppendLine($"AirPlay password protected at rest: {!string.IsNullOrWhiteSpace(snapshot.Settings.ProtectedAirPlayPassword)}");
         builder.AppendLine($"Audio output: {FormatAudioOutput(snapshot)}");
+        builder.AppendLine($"DACP remote control: {FormatRemoteControlSummary(snapshot.RemoteControl)}");
         if (!string.IsNullOrWhiteSpace(snapshot.LastError))
         {
             builder.AppendLine($"Last error: {snapshot.LastError}");
@@ -89,15 +96,18 @@ internal static class ReceiverDiagnostics
         }
         else if (snapshot.NetworkCandidates.Count == 0)
         {
-            builder.AppendLine("  No IPv4 interfaces found.");
+            builder.AppendLine("  No local IP interfaces found.");
         }
         else
         {
             foreach (var candidate in snapshot.NetworkCandidates)
             {
                 var marker = candidate.IsSelected ? "*" : " ";
+                var interfaceIndex = candidate.InterfaceIndex.HasValue
+                    ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", ifIndex={candidate.InterfaceIndex.Value}")
+                    : string.Empty;
                 builder.AppendLine(
-                    $" {marker} {candidate.Address} - {candidate.InterfaceName} - {candidate.Reason}");
+                    $" {marker} {candidate.Address} ({candidate.AddressFamily}{interfaceIndex}) - {candidate.InterfaceName} - {candidate.Reason}");
             }
         }
 
@@ -165,8 +175,31 @@ internal static class ReceiverDiagnostics
         builder.AppendLine("- If iPhone discovery works but playback never connects, check whether the firewall rule points at the exact exe path you launched.");
         builder.AppendLine("- If logs show mDNS responses but no RTSP client connection, restart the receiver, toggle the iPhone AirPlay route, and recheck the firewall prompt.");
         builder.AppendLine("- If Apple devices report that they cannot connect, confirm the local RAOP key is configured. The key itself is never included in diagnostics exports.");
+        builder.AppendLine("- If AirPlay password is enabled, reselect the receiver on the sender and enter the current password when prompted.");
+        builder.AppendLine("- Automatic network selection can publish on multiple eligible private IPv4 interfaces; set a configured interface to pin discovery/playback to one local address.");
+        builder.AppendLine("- The tray host restarts discovery and RTSP sockets after Windows reports network address or availability changes.");
+        builder.AppendLine("- IPv6 interface binding is explicit-only in this preview; automatic network selection keeps the validated IPv4 path.");
         builder.AppendLine("- If audio is silent, use the output-device menu to try Windows default output first, then a fixed active output device.");
         builder.AppendLine("- If an output device was unplugged, reconnect it or switch back to Windows default output and restart playback from the iPhone.");
+        builder.AppendLine("- Tray remote-control commands require the sender to advertise a matching _dacp._tcp service while AirPlay playback is active.");
+        return builder.ToString();
+    }
+
+    public static string FormatRemoteControl(DacpRemoteControlStatus status)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("DACP remote control:");
+        builder.AppendLine($"  Session: {(status.HasSession ? "available" : "not available")}");
+        builder.AppendLine($"  Remote IP: {FormatNullable(status.RemoteIp)}");
+        builder.AppendLine($"  Session updated: {FormatNullableDateTime(status.SessionUpdatedAt)}");
+        builder.AppendLine($"  DACP-ID length: {status.DacpIdLength?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}");
+        builder.AppendLine($"  Active-Remote length: {status.ActiveRemoteLength?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}");
+        builder.AppendLine($"  Last command: {FormatNullable(status.LastCommand)}");
+        builder.AppendLine($"  Last command time: {FormatNullableDateTime(status.LastCommandAt)}");
+        builder.AppendLine($"  Last command result: {FormatNullableBool(status.LastCommandSucceeded)}");
+        builder.AppendLine($"  Last endpoint: {FormatNullable(status.LastEndpoint)}");
+        builder.AppendLine($"  Last status code: {status.LastStatusCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "(none)"}");
+        builder.AppendLine($"  Last error: {FormatNullable(status.LastError)}");
         return builder.ToString();
     }
 
@@ -188,9 +221,35 @@ internal static class ReceiverDiagnostics
         return selectedDevice is null ? "Selected device (not currently active)" : selectedDevice.Name;
     }
 
+    private static string FormatRemoteControlSummary(DacpRemoteControlStatus status)
+    {
+        if (!status.HasSession)
+        {
+            return "waiting for active AirPlay sender";
+        }
+
+        if (status.LastCommandSucceeded.HasValue)
+        {
+            var result = status.LastCommandSucceeded.Value ? "last command succeeded" : "last command failed";
+            return $"available ({result})";
+        }
+
+        return "available";
+    }
+
     private static string FormatNullable(string? value)
     {
         return string.IsNullOrWhiteSpace(value) ? "(none)" : value;
+    }
+
+    private static string FormatNullableDateTime(DateTimeOffset? value)
+    {
+        return value.HasValue ? value.Value.ToString("yyyy-MM-dd HH:mm:ss zzz") : "(none)";
+    }
+
+    private static string FormatNullableBool(bool? value)
+    {
+        return value.HasValue ? value.Value.ToString() : "(none)";
     }
 
     private static string FormatProgress(NowPlayingProgress? progress)

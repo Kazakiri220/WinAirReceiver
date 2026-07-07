@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using WinAirReceiver.Alac;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Control;
 using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
@@ -75,6 +76,134 @@ public static class RtspIntegrationSmokeTests
                 && response.Contains("Server: AirTunes/105.1", StringComparison.OrdinalIgnoreCase)
                 && logger.Events.Any(static e => e.Event == "apple_challenge_response_created")
                 && logger.Events.Any(static e => e.Event == "rtsp_response" && Equals(e.Details.GetValueOrDefault("hasAppleResponse"), true));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> UsesAcceptedLocalAddressForAppleChallengeWhenListeningOnAnyAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var responder = new RecordingChallengeResponder("signed-response");
+        var server = new RtspServer(IPAddress.Any, port, logger, responder);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var response = await SendRequestAsync(stream, "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nApple-Challenge: AQIDBA\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            return response.Contains("Apple-Response: signed-response", StringComparison.OrdinalIgnoreCase)
+                && responder.LastLocalAddress is not null
+                && responder.LastLocalAddress.Equals(IPAddress.Loopback)
+                && logger.Events.Any(static e => e.Event == "client_connected"
+                    && Equals(e.Details.GetValueOrDefault("localAddress"), IPAddress.Loopback.ToString()));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> ChallengesUnauthorizedRequestsWhenAirPlayPasswordIsEnabledAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        const string password = "test-password";
+        var server = new RtspServer(
+            IPAddress.Loopback,
+            port,
+            logger,
+            requestAuthenticator: new RtspDigestAuthenticator(password));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var options = await SendRequestAsync(stream, "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            return options.Contains("RTSP/1.0 401 Unauthorized", StringComparison.Ordinal)
+                && options.Contains("WWW-Authenticate: Digest realm=\"raop\"", StringComparison.OrdinalIgnoreCase)
+                && logger.Events.Any(static e => e.Event == "rtsp_authentication_challenge"
+                    && Equals(e.Details.GetValueOrDefault("reason"), "missing_authorization"))
+                && !logger.Events.Any(static e => e.Event == "raop_audio_stream_configured")
+                && !LogContainsText(logger, password);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> AuthenticatesDigestAndAllowsSessionAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        const string password = "digest-password";
+        const string username = "iTunes";
+        var server = new RtspServer(
+            IPAddress.Loopback,
+            port,
+            logger,
+            requestAuthenticator: new RtspDigestAuthenticator(password));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var challenge = await SendRequestAsync(stream, "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            if (!challenge.Contains("RTSP/1.0 401 Unauthorized", StringComparison.Ordinal)
+                || !TryGetAuthenticateParameter(challenge, "nonce", out var nonce))
+            {
+                return false;
+            }
+
+            var optionsAuthorization = CreateDigestAuthorization(username, password, "OPTIONS", "*", "raop", nonce);
+            var authorizedOptions = await SendRequestAsync(
+                stream,
+                $"OPTIONS * RTSP/1.0\r\nCSeq: 2\r\nAuthorization: {optionsAuthorization}\r\n\r\n",
+                cancellation.Token).ConfigureAwait(false);
+            var announce = await SendRequestAsync(stream, CreateAnnounceRequest(3), cancellation.Token).ConfigureAwait(false);
+            var setup = await SendSetupAsync(stream, 4, cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            return IsOk(authorizedOptions)
+                && IsOk(announce)
+                && IsOk(setup)
+                && logger.Events.Any(static e => e.Event == "rtsp_authentication_succeeded"
+                    && Equals(e.Details.GetValueOrDefault("method"), "OPTIONS"))
+                && logger.Events.Any(static e => e.Event == "raop_audio_stream_configured")
+                && logger.Events.Any(static e => e.Event == "rtp_udp_receivers_started")
+                && !LogContainsText(logger, password)
+                && !LogContainsText(logger, nonce)
+                && !LogContainsText(logger, optionsAuthorization)
+                && !LogContainsText(logger, ExtractDigestParameter(optionsAuthorization, "response"));
         }
         finally
         {
@@ -155,6 +284,57 @@ public static class RtspIntegrationSmokeTests
 
             cancellation.Cancel();
             return received;
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> HandlesIpv6LoopbackSetupAndRtpUdpAsync()
+    {
+        if (!Socket.OSSupportsIPv6)
+        {
+            return true;
+        }
+
+        var localAddress = IPAddress.IPv6Loopback;
+        var port = GetFreeTcpPort(localAddress);
+        var logger = new TestStructuredLogger();
+        var server = new RtspServer(localAddress, port, logger);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(localAddress, port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient(localAddress.AddressFamily);
+            await client.ConnectAsync(localAddress, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var options = await SendRequestAsync(stream, "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            var setup = await SendRequestAsync(stream, "SETUP rtsp://[::1]/stream RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;mode=record;control_port=6001;timing_port=6002\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            await SendRequestAsync(stream, "RECORD rtsp://[::1]/stream RTSP/1.0\r\nCSeq: 3\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+
+            var serverDataPort = ParseTransportPort(setup, "server_port");
+            using var udp = new UdpClient(new IPEndPoint(localAddress, 0));
+            await udp.SendAsync(CreateRtpPacket(), new IPEndPoint(localAddress, serverDataPort), cancellation.Token).ConfigureAwait(false);
+
+            var received = await WaitForLogEventAsync(
+                logger,
+                static e => e.Event == "rtp_udp_packet"
+                    && Equals(e.Details.GetValueOrDefault("channel"), "data")
+                    && Equals(e.Details.GetValueOrDefault("rtpHeaderValid"), true),
+                cancellation.Token).ConfigureAwait(false);
+
+            cancellation.Cancel();
+            return IsOk(options)
+                && IsOk(setup)
+                && received
+                && logger.Events.Any(static e => e.Event == "rtsp_listener_started"
+                    && Equals(e.Details.GetValueOrDefault("addressFamily"), AddressFamily.InterNetworkV6.ToString()));
         }
         finally
         {
@@ -449,6 +629,119 @@ public static class RtspIntegrationSmokeTests
         }
     }
 
+    public static async Task<bool> PublishesDacpRemoteControlSessionAfterSetupAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var dacpSink = new RecordingDacpRemoteControlSink();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, dacpRemoteControlSink: dacpSink);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var options = await SendRequestAsync(
+                stream,
+                "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nDACP-ID: ABCDEF0123456789\r\nActive-Remote: 123456789\r\n\r\n",
+                cancellation.Token).ConfigureAwait(false);
+            if (!IsOk(options) || dacpSink.CurrentSession is not null)
+            {
+                return false;
+            }
+
+            var setup = await SendRequestAsync(
+                stream,
+                "SETUP rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 2\r\nDACP-ID: ABCDEF0123456789\r\nActive-Remote: 123456789\r\nTransport: RTP/AVP/UDP;unicast;mode=record;control_port=6001;timing_port=6002\r\n\r\n",
+                cancellation.Token).ConfigureAwait(false);
+
+            var published = await WaitForConditionAsync(
+                () => dacpSink.CurrentSession?.DacpId == "ABCDEF0123456789"
+                    && dacpSink.CurrentSession?.ActiveRemote == "123456789",
+                cancellation.Token).ConfigureAwait(false);
+
+            cancellation.Cancel();
+            return IsOk(setup)
+                && published
+                && logger.Events.Any(static e => e.Event == "dacp_remote_control_headers_received"
+                    && Equals(e.Details.GetValueOrDefault("dacpIdLength"), 16)
+                    && Equals(e.Details.GetValueOrDefault("activeRemoteLength"), 9))
+                && !logger.Events.Any(static e => e.Details.Values.Any(v =>
+                    v is string text && (text == "ABCDEF0123456789" || text == "123456789")));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> DoesNotReplaceDacpRemoteControlForOptionsOnlyConnectionsAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var dacpSink = new RecordingDacpRemoteControlSink();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, dacpRemoteControlSink: dacpSink);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var playbackClient = new TcpClient();
+            await playbackClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var playbackStream = playbackClient.GetStream();
+            var setup = await SendRequestAsync(
+                playbackStream,
+                "SETUP rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 1\r\nDACP-ID: FIRSTDACP00000001\r\nActive-Remote: 111111\r\nTransport: RTP/AVP/UDP;unicast;mode=record;control_port=6001;timing_port=6002\r\n\r\n",
+                cancellation.Token).ConfigureAwait(false);
+            if (!IsOk(setup))
+            {
+                return false;
+            }
+
+            var firstPublished = await WaitForConditionAsync(
+                () => dacpSink.CurrentSession?.DacpId == "FIRSTDACP00000001",
+                cancellation.Token).ConfigureAwait(false);
+            if (!firstPublished)
+            {
+                return false;
+            }
+
+            using (var probeClient = new TcpClient())
+            {
+                await probeClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+                await using var probeStream = probeClient.GetStream();
+                var options = await SendRequestAsync(
+                    probeStream,
+                    "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nDACP-ID: SECONDDACP0000002\r\nActive-Remote: 222222\r\n\r\n",
+                    cancellation.Token).ConfigureAwait(false);
+                if (!IsOk(options))
+                {
+                    return false;
+                }
+            }
+
+            await Task.Delay(100, cancellation.Token).ConfigureAwait(false);
+            var current = dacpSink.CurrentSession;
+            cancellation.Cancel();
+            return current?.DacpId == "FIRSTDACP00000001"
+                && current.ActiveRemote == "111111"
+                && dacpSink.ClearReasons.Count == 0;
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
     public static async Task<bool> ReappliesRetainedPlaybackVolumeAcrossReconnectAsync()
     {
         var port = GetFreeTcpPort();
@@ -655,7 +948,12 @@ public static class RtspIntegrationSmokeTests
 
     private static int GetFreeTcpPort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
+        return GetFreeTcpPort(IPAddress.Loopback);
+    }
+
+    private static int GetFreeTcpPort(IPAddress address)
+    {
+        var listener = new TcpListener(address, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
@@ -664,12 +962,17 @@ public static class RtspIntegrationSmokeTests
 
     private static async Task WaitForPortAsync(int port, CancellationToken cancellationToken)
     {
+        await WaitForPortAsync(IPAddress.Loopback, port, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task WaitForPortAsync(IPAddress address, int port, CancellationToken cancellationToken)
+    {
         for (var i = 0; i < 50; i++)
         {
             try
             {
-                using var client = new TcpClient();
-                await client.ConnectAsync(IPAddress.Loopback, port, cancellationToken).ConfigureAwait(false);
+                using var client = new TcpClient(address.AddressFamily);
+                await client.ConnectAsync(address, port, cancellationToken).ConfigureAwait(false);
                 return;
             }
             catch (SocketException)
@@ -686,6 +989,21 @@ public static class RtspIntegrationSmokeTests
         while (!cancellationToken.IsCancellationRequested)
         {
             if (logger.Events.Any(predicate))
+            {
+                return true;
+            }
+
+            await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    private static async Task<bool> WaitForConditionAsync(Func<bool> predicate, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (predicate())
             {
                 return true;
             }
@@ -747,7 +1065,11 @@ public static class RtspIntegrationSmokeTests
         return int.Parse(portValue, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static string CreateAnnounceRequest(int cseq, string aesIvBase64 = "AAAAAAAAAAAAAAAAAAAAAA==", string rsaAesKeyBase64 = "AQID")
+    private static string CreateAnnounceRequest(
+        int cseq,
+        string aesIvBase64 = "AAAAAAAAAAAAAAAAAAAAAA==",
+        string rsaAesKeyBase64 = "AQID",
+        string? authorizationHeader = null)
     {
         var body = "v=0\r\n"
             + "o=iTunes 0 0 IN IP4 127.0.0.1\r\n"
@@ -760,9 +1082,75 @@ public static class RtspIntegrationSmokeTests
             + $"a=aesiv:{aesIvBase64}\r\n"
             + $"a=rsaaeskey:{rsaAesKeyBase64}\r\n";
 
+        var authorizationLine = string.IsNullOrWhiteSpace(authorizationHeader)
+            ? string.Empty
+            : $"Authorization: {authorizationHeader}\r\n";
         return string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"ANNOUNCE rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: {cseq}\r\nContent-Type: application/sdp\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\n\r\n{body}");
+            $"ANNOUNCE rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: {cseq}\r\n{authorizationLine}Content-Type: application/sdp\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\n\r\n{body}");
+    }
+
+    private static string CreateDigestAuthorization(
+        string username,
+        string password,
+        string method,
+        string uri,
+        string realm,
+        string nonce)
+    {
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        return $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{response}\", algorithm=MD5";
+    }
+
+    private static bool TryGetAuthenticateParameter(string response, string parameterName, out string value)
+    {
+        value = string.Empty;
+        var header = response
+            .Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault(static line => line.StartsWith("WWW-Authenticate:", StringComparison.OrdinalIgnoreCase));
+        if (header is null)
+        {
+            return false;
+        }
+
+        value = ExtractDigestParameter(header[(header.IndexOf(':') + 1)..].Trim(), parameterName);
+        return value.Length > 0;
+    }
+
+    private static string ExtractDigestParameter(string headerValue, string parameterName)
+    {
+        var value = headerValue.Trim();
+        if (value.StartsWith("Digest ", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value["Digest ".Length..];
+        }
+
+        foreach (var part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var separator = part.IndexOf('=');
+            if (separator <= 0)
+            {
+                continue;
+            }
+
+            var name = part[..separator].Trim();
+            if (!string.Equals(name, parameterName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var parameterValue = part[(separator + 1)..].Trim();
+            if (parameterValue.Length >= 2 && parameterValue[0] == '"' && parameterValue[^1] == '"')
+            {
+                parameterValue = parameterValue[1..^1];
+            }
+
+            return parameterValue;
+        }
+
+        return string.Empty;
     }
 
     private static byte[] CreateSetParameterRequest(int cseq, string contentType, byte[] body)
@@ -844,6 +1232,34 @@ public static class RtspIntegrationSmokeTests
         return bytes;
     }
 
+    private static string Md5Hex(string value)
+    {
+        return Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+    }
+
+    private static bool LogContainsText(TestStructuredLogger logger, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return logger.Events.Any(e => e.Details.Values.Any(value => LogValueContainsText(value, text)));
+    }
+
+    private static bool LogValueContainsText(object? value, string text)
+    {
+        return value switch
+        {
+            string stringValue => stringValue.Contains(text, StringComparison.Ordinal),
+            IEnumerable<string> stringValues => stringValues.Any(v => v.Contains(text, StringComparison.Ordinal)),
+            IReadOnlyDictionary<string, object?> dictionary => dictionary.Values.Any(v => LogValueContainsText(v, text)),
+            System.Collections.IDictionary dictionary => dictionary.Values.Cast<object?>().Any(v => LogValueContainsText(v, text)),
+            System.Collections.IEnumerable enumerable when value is not string => enumerable.Cast<object?>().Any(v => LogValueContainsText(v, text)),
+            _ => false
+        };
+    }
+
     private static async Task IgnoreExpectedShutdownAsync(Task serverTask)
     {
         try
@@ -860,7 +1276,18 @@ public static class RtspIntegrationSmokeTests
 
     private sealed class FixedChallengeResponder(string response) : IAppleChallengeResponder
     {
-        public string? CreateResponse(string challengeBase64) => response;
+        public string? CreateResponse(string challengeBase64, IPAddress localAddress) => response;
+    }
+
+    private sealed class RecordingChallengeResponder(string response) : IAppleChallengeResponder
+    {
+        public IPAddress? LastLocalAddress { get; private set; }
+
+        public string? CreateResponse(string challengeBase64, IPAddress localAddress)
+        {
+            LastLocalAddress = localAddress;
+            return response;
+        }
     }
 
     private sealed class FixedAesKeyDecryptor(byte[] aesKey) : IRaopAesKeyDecryptor
@@ -972,6 +1399,55 @@ public static class RtspIntegrationSmokeTests
 
         public void Dispose()
         {
+        }
+    }
+
+    private sealed class RecordingDacpRemoteControlSink : IDacpRemoteControlSink
+    {
+        private readonly object gate = new();
+        private DacpRemoteControlSession? currentSession;
+        private readonly List<string> clearReasons = [];
+
+        public DacpRemoteControlSession? CurrentSession
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return currentSession;
+                }
+            }
+        }
+
+        public IReadOnlyList<string> ClearReasons
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return clearReasons.ToArray();
+                }
+            }
+        }
+
+        public void UpdateSession(DacpRemoteControlSession session)
+        {
+            lock (gate)
+            {
+                currentSession = session;
+            }
+        }
+
+        public void ClearSession(DacpRemoteControlSession? session, string reason)
+        {
+            lock (gate)
+            {
+                if (session is null || currentSession is null || currentSession.SameControlIdentity(session))
+                {
+                    currentSession = null;
+                    clearReasons.Add(reason);
+                }
+            }
         }
     }
 

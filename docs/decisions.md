@@ -40,7 +40,7 @@ This file records the decisions made before implementation so the project does n
 ## Dependency Strategy
 
 - WASAPI: NAudio is acceptable for PoC.
-- mDNS/DNS-SD: Makaretu.Dns.Multicast is acceptable for PoC, with replacement space reserved.
+- mDNS/DNS-SD: use the focused in-repository implementation for RAOP advertisement and DACP query parsing; do not add an external mDNS package unless a future protocol requirement justifies it.
 - Crypto: use .NET platform libraries where possible.
 - RTSP/RTP/RAOP state machine: implement in this repository.
 - ALAC: use a license-compatible, auditable path; avoid copying AirPlay receiver implementations.

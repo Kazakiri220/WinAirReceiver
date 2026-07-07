@@ -15,7 +15,22 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApplicationContext());
+        Application.Run(new TrayApplicationContext(ReadOption(args, "--config-dir")));
         return 0;
+    }
+
+    private static string? ReadOption(string[] args, string optionName)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (!string.Equals(args[i], optionName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return i + 1 < args.Length ? args[i + 1] : null;
+        }
+
+        return null;
     }
 }

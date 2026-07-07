@@ -31,6 +31,9 @@ internal static class PocCommandLine
                 case "--raop-key-file":
                     receiver = receiver with { RaopKeyFile = ReadValue(args, ref i, arg) };
                     break;
+                case "--airplay-password":
+                    receiver = receiver with { AirPlayPassword = ReadValue(args, ref i, arg) };
+                    break;
                 case "--run-seconds":
                     runSeconds = int.Parse(ReadValue(args, ref i, arg), System.Globalization.CultureInfo.InvariantCulture);
                     break;
@@ -51,9 +54,10 @@ internal static class PocCommandLine
         Options:
           --name <value>           Receiver name advertised to iOS. Default: Windows AirPlay
           --rtsp-port <port>       RTSP listen port. Default: 5000
-          --interface <ip>         Optional local IPv4 address to bind/publish.
+          --interface <ip>         Optional local IPv4 or IPv6 address to bind/publish.
           --config-dir <path>      Optional local config/log directory for PoC runs.
           --raop-key-file <path>   Optional local RAOP private key blob file for Apple-Challenge.
+          --airplay-password <v>   Optional AirPlay password advertised to clients.
           --run-seconds <seconds>  Optional test duration before automatic shutdown.
           -h, --help               Show help.
         """;

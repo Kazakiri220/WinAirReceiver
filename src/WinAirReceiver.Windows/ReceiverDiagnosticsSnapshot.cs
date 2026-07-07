@@ -2,6 +2,7 @@
 
 using System.Net;
 using WinAirReceiver.Audio;
+using WinAirReceiver.Control;
 using WinAirReceiver.Network;
 using WinAirReceiver.Playback;
 
@@ -19,4 +20,5 @@ internal sealed record ReceiverDiagnosticsSnapshot(
     string? NetworkError,
     IReadOnlyList<WasapiAudioDeviceInfo> AudioDevices,
     string? AudioDeviceError,
-    NowPlayingState NowPlaying);
+    NowPlayingState NowPlaying,
+    DacpRemoteControlStatus RemoteControl);
