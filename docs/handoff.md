@@ -370,6 +370,22 @@ Week 3 PCM diagnostic implementation is complete in code and automated tests:
   - Validation passed:
     - `cmd /c git diff --check`
   - Result: PASS with only existing LF/CRLF warnings.
+- Release package assembly is implemented and validated:
+  - Added `scripts\package-release.cmd` and `scripts\package-release.ps1`.
+  - Added `docs\release-packaging.md` and `docs\release-packaging-status.md`.
+  - The package script publishes the Windows host, stages only user-facing files, excludes PDB symbols and local/generated files, creates a zip, writes SHA-256 checksums, and writes a manifest.
+  - Validation passed:
+    - `cmd /c scripts\package-release.cmd -NoRestore -Version dev`
+    - `cmd /c tar -tf artifacts\release-package\WinAirReceiver-dev-win-x64.zip`
+    - `cmd /c type artifacts\release-package\WinAirReceiver-dev-win-x64-SHA256SUMS.txt`
+    - `cmd /c type artifacts\release-package\WinAirReceiver-dev-win-x64-manifest.txt`
+    - `cmd /c git diff --check`
+  - Result: PASS.
+  - Package: `artifacts\release-package\WinAirReceiver-dev-win-x64.zip`.
+  - SHA-256 file: `artifacts\release-package\WinAirReceiver-dev-win-x64-SHA256SUMS.txt`.
+  - Manifest: `artifacts\release-package\WinAirReceiver-dev-win-x64-manifest.txt`.
+  - Zip contents: `WinAirReceiver.Windows.exe`, `LICENSE.txt`, `README.md`, `README.zh-CN.md`, `release-notes.md`.
+  - Public zip excludes PDB symbols, `.secrets`, logs, settings, diagnostics exports, and build output directories.
 
 Key implementation files:
 - src/WinAirReceiver.Core/Mdns/DnsPacketWriter.cs
@@ -424,6 +440,8 @@ Key implementation files:
 - scripts/p5w2-fresh-machine-smoke.ps1
 - scripts/p5w3-iphone-playback-regression.cmd
 - scripts/p5w3-iphone-playback-regression.ps1
+- scripts/package-release.cmd
+- scripts/package-release.ps1
 - scripts/p2w2-summarize-now-playing-logs.cmd
 - tests/WinAirReceiver.Core.Tests/ParserSmokeTests.cs
 - tests/WinAirReceiver.Core.Tests/RtspIntegrationSmokeTests.cs
@@ -456,6 +474,8 @@ Key implementation files:
 - docs/p5-week3-status.md
 - docs/p5-week4-status.md
 - docs/release-notes.md
+- docs/release-packaging.md
+- docs/release-packaging-status.md
 - docs/roadmap.md
 
 Validation already run:
@@ -633,5 +653,5 @@ Important current boundary:
   - silent PCM packets: 18
   - interpretation: Week 3 live PCM diagnostics are complete; the fixed decoder handled playback, two track changes, pause/silence, AES decrypt, ALAC headers, and PCM reconstruction without sampled decode errors.
 
-Next task: prepare final release packaging/tagging decision, or start a new post-release roadmap. Keep default IPv6 discovery/playback disabled unless a separate real iOS IPv6 validation slice is planned.
+Next task: choose the final public version name, rerun `cmd /c scripts\package-release.cmd -NoRestore -Version <version>`, then decide whether to create a git commit/tag and publish the generated zip/checksum. Keep default IPv6 discovery/playback disabled unless a separate real iOS IPv6 validation slice is planned.
 ```

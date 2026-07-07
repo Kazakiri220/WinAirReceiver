@@ -15,6 +15,7 @@ artifacts/
 
 # Logs and local config
 logs/
+test_log(temp)/
 *.log
 *.jsonl
 poc-config.json
@@ -28,3 +29,4 @@ Desktop.ini
 .dotnet/
 dotnet-install.ps1
 .secrets/
+New Text Document (2).txt
