@@ -17,6 +17,7 @@ internal sealed class PocStructuredLogger : IStructuredLogger, IDisposable
         }
 
         Directory.CreateDirectory(configDirectory);
+        StructuredLogRetention.Cleanup(configDirectory);
         var path = Path.Combine(configDirectory, $"winaireceiver-poc-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.jsonl");
         writer = new StreamWriter(File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
         {

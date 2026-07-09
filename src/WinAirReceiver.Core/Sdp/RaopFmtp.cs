@@ -17,10 +17,17 @@ public sealed record RaopFmtp(IReadOnlyList<int> Values)
 
     public static RaopFmtp Parse(string value)
     {
-        var values = value
-            .Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
-            .Select(static part => int.Parse(part, System.Globalization.CultureInfo.InvariantCulture))
-            .ToArray();
+        var parts = value.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        var values = new int[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            // TryParse keeps out-of-range values on the handled FormatException path
+            // instead of letting int.Parse throw an uncaught OverflowException.
+            if (!int.TryParse(parts[i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out values[i]))
+            {
+                throw new FormatException("fmtp contains a value that is not a valid 32-bit integer.");
+            }
+        }
 
         return new RaopFmtp(values);
     }

@@ -13,6 +13,7 @@ internal sealed class WindowsStructuredLogger : IStructuredLogger, IDisposable
     public WindowsStructuredLogger(string configDirectory)
     {
         Directory.CreateDirectory(configDirectory);
+        StructuredLogRetention.Cleanup(configDirectory);
         LogPath = Path.Combine(configDirectory, $"winaireceiver-windows-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.jsonl");
         writer = new StreamWriter(File.Open(LogPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
         {

@@ -127,9 +127,11 @@ public static class AlacFrameDecoder
                 return false;
             }
 
-            if (explicitSampleCount > int.MaxValue)
+            // The explicit count is attacker-chosen and sizes every decode buffer; a
+            // partial frame can never carry more samples than the negotiated full frame.
+            if (explicitSampleCount > (uint)Math.Max(0, format.SamplesPerFrame))
             {
-                error = "ALAC explicit sample count is too large.";
+                error = $"ALAC explicit sample count {explicitSampleCount} exceeds samples-per-frame {format.SamplesPerFrame}.";
                 return false;
             }
 

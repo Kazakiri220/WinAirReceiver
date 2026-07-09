@@ -212,6 +212,64 @@ public static class RtspIntegrationSmokeTests
         }
     }
 
+    public static async Task<bool> RejectsWrongPasswordAndKeepsChallengingAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        const string password = "digest-password";
+        const string username = "iTunes";
+        var server = new RtspServer(
+            IPAddress.Loopback,
+            port,
+            logger,
+            requestAuthenticator: new RtspDigestAuthenticator(password));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var challenge = await SendRequestAsync(stream, "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+            if (!challenge.Contains("RTSP/1.0 401 Unauthorized", StringComparison.Ordinal)
+                || !TryGetAuthenticateParameter(challenge, "nonce", out var nonce))
+            {
+                return false;
+            }
+
+            var wrongAuthorization = CreateDigestAuthorization(username, "not-the-password", "OPTIONS", "*", "raop", nonce);
+            var rejectedOptions = await SendRequestAsync(
+                stream,
+                $"OPTIONS * RTSP/1.0\r\nCSeq: 2\r\nAuthorization: {wrongAuthorization}\r\n\r\n",
+                cancellation.Token).ConfigureAwait(false);
+            var rejectedAnnounce = await SendRequestAsync(
+                stream,
+                CreateAnnounceRequest(3, authorizationHeader: wrongAuthorization),
+                cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            return rejectedOptions.Contains("RTSP/1.0 401 Unauthorized", StringComparison.Ordinal)
+                && rejectedOptions.Contains("WWW-Authenticate:", StringComparison.OrdinalIgnoreCase)
+                && rejectedAnnounce.Contains("RTSP/1.0 401 Unauthorized", StringComparison.Ordinal)
+                && !logger.Events.Any(static e => e.Event == "rtsp_authentication_succeeded")
+                && !logger.Events.Any(static e => e.Event == "raop_audio_stream_configured")
+                && logger.Events.Any(static e => e.Event == "rtsp_authentication_challenge"
+                    && Equals(e.Details.GetValueOrDefault("reason"), "digest_response_mismatch"))
+                && !LogContainsText(logger, password)
+                && !LogContainsText(logger, "not-the-password")
+                && !LogContainsText(logger, nonce);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
     public static async Task<bool> ConfiguresRaopAudioStreamFromAnnounceAsync()
     {
         var port = GetFreeTcpPort();

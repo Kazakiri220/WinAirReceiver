@@ -43,6 +43,41 @@ public static class ParserSmokeTests
             && request.BodyBytes.SequenceEqual(body);
     }
 
+    public static async Task<bool> RejectsOversizedRtspContentLengthAsync()
+    {
+        var request = Encoding.ASCII.GetBytes(
+            "SET_PARAMETER rtsp://127.0.0.1/stream RTSP/1.0\r\n"
+            + "CSeq: 2\r\n"
+            + "Content-Type: image/jpeg\r\n"
+            + $"Content-Length: {RtspMessageReader.MaxBodyBytes + 1}\r\n\r\n");
+        using var stream = new MemoryStream(request);
+
+        try
+        {
+            await RtspMessageReader.ReadAsync(stream, CancellationToken.None).ConfigureAwait(false);
+            return false;
+        }
+        catch (RtspParseException ex)
+        {
+            return ex.Message.Contains("exceeds", StringComparison.Ordinal);
+        }
+    }
+
+    public static async Task<bool> TimesOutWhenRtspRequestStallsMidMessageAsync()
+    {
+        using var stream = new StallingStream(Encoding.ASCII.GetBytes("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n"));
+
+        try
+        {
+            await RtspMessageReader.ReadAsync(stream, CancellationToken.None, TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
+            return false;
+        }
+        catch (RtspParseException ex)
+        {
+            return ex.Message.Contains("timed out", StringComparison.Ordinal);
+        }
+    }
+
     public static bool AuthenticatesDigestQopAuth()
     {
         const string password = "digest-password";
@@ -146,6 +181,87 @@ public static class ParserSmokeTests
         return authenticator.Authenticate(request).Succeeded;
     }
 
+    public static bool RejectsDigestWithWrongPassword()
+    {
+        const string configuredPassword = "digest-password";
+        const string username = "iTunes";
+        const string realm = "raop";
+        const string method = "ANNOUNCE";
+        const string uri = "rtsp://127.0.0.1/stream";
+        const string nonceCount = "00000001";
+        const string clientNonce = "abcdef0123456789";
+        var authenticator = new RtspDigestAuthenticator(configuredPassword, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:not-the-configured-password");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{nonceCount}:{clientNonce}:auth:{ha2}");
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", qop=auth, nc={nonceCount}, cnonce=\"{clientNonce}\", response=\"{response}\", algorithm=MD5"
+            },
+            []);
+
+        var result = authenticator.Authenticate(request);
+        return !result.Succeeded && result.FailureReason == "digest_response_mismatch_qop";
+    }
+
+    public static bool RejectsDigestWithTamperedResponse()
+    {
+        const string password = "digest-password";
+        const string username = "iTunes";
+        const string realm = "raop";
+        const string method = "OPTIONS";
+        const string uri = "*";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        var tamperedResponse = (response[0] == '0' ? "1" : "0") + response[1..];
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{tamperedResponse}\""
+            },
+            []);
+
+        var result = authenticator.Authenticate(request);
+        return !result.Succeeded && result.FailureReason == "digest_response_mismatch";
+    }
+
+    public static bool RejectsDigestWithUnknownNonce()
+    {
+        const string password = "digest-password";
+        const string username = "iTunes";
+        const string realm = "raop";
+        const string method = "OPTIONS";
+        const string uri = "*";
+        const string nonce = "00112233445566778899aabbccddeeff";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{response}\""
+            },
+            []);
+
+        var result = authenticator.Authenticate(request);
+        return !result.Succeeded && result.FailureReason == "invalid_nonce";
+    }
+
     public static bool FormatsStructuredLogsWithSensitiveRedaction()
     {
         const string password = "log-redaction-password";
@@ -239,6 +355,52 @@ public static class ParserSmokeTests
             && fmtp.SamplesPerFrame == 352
             && fmtp.SampleSize == 16
             && fmtp.SampleRate == 44100;
+    }
+
+    public static bool RejectsFmtpWithExcessiveSamplesPerFrame()
+    {
+        var fmtp = RaopFmtp.Parse($"96 {int.MaxValue} 0 16 40 10 14 2 255 0 0 44100");
+
+        return !RaopAudioFormat.TryCreate(fmtp, out var format, out var error)
+            && format is null
+            && error is not null
+            && error.Contains("samples-per-frame", StringComparison.Ordinal);
+    }
+
+    public static bool RejectsFmtpWithZeroSampleRate()
+    {
+        var fmtp = RaopFmtp.Parse("96 352 0 16 40 10 14 2 255 0 0 0");
+
+        return !RaopAudioFormat.TryCreate(fmtp, out var format, out var error)
+            && format is null
+            && error is not null
+            && error.Contains("sample rate", StringComparison.Ordinal);
+    }
+
+    public static bool RejectsFmtpWithUnsupportedSampleSizeAndChannels()
+    {
+        var fmtp24Bit = RaopFmtp.Parse("96 352 0 24 40 10 14 2 255 0 0 44100");
+        var fmtpFourChannel = RaopFmtp.Parse("96 352 0 16 40 10 14 4 255 0 0 44100");
+
+        return !RaopAudioFormat.TryCreate(fmtp24Bit, out _, out var sampleSizeError)
+            && sampleSizeError is not null
+            && sampleSizeError.Contains("sample size", StringComparison.Ordinal)
+            && !RaopAudioFormat.TryCreate(fmtpFourChannel, out _, out var channelError)
+            && channelError is not null
+            && channelError.Contains("channel count", StringComparison.Ordinal);
+    }
+
+    public static bool RejectsFmtpValueOverflowAsFormatException()
+    {
+        try
+        {
+            RaopFmtp.Parse("96 99999999999 0 16 40 10 14 2 255 0 0 44100");
+            return false;
+        }
+        catch (FormatException)
+        {
+            return true;
+        }
     }
 
     public static bool ParsesRtpHeader()
@@ -363,6 +525,28 @@ public static class ParserSmokeTests
             && metadata.IsPartialFrame
             && !metadata.IsCompressed
             && metadata.ExpectedPcmBytes == 400;
+    }
+
+    public static bool RejectsAlacPartialFrameSampleCountAboveSamplesPerFrame()
+    {
+        var fmtp = RaopFmtp.Parse("96 352 0 16 40 10 14 2 255 0 0 44100");
+        if (!RaopAudioFormat.TryCreate(fmtp, out var format, out _) || format is null)
+        {
+            return false;
+        }
+
+        var oversizedFrame = BitsToBytes(PartialFrameHeaderBits(353));
+        var fullFrame = BitsToBytes(PartialFrameHeaderBits(352));
+
+        return !AlacFrameHeaderParser.TryParse(oversizedFrame, format, out var oversizedMetadata, out var oversizedError)
+            && oversizedMetadata is null
+            && oversizedError is not null
+            && !AlacFrameDecoder.TryDecode(oversizedFrame, format, out var decoded, out var decodeError)
+            && decoded is null
+            && decodeError is not null
+            && AlacFrameHeaderParser.TryParse(fullFrame, format, out var fullMetadata, out _)
+            && fullMetadata is not null
+            && fullMetadata.SampleCount == 352;
     }
 
     public static bool DecodesUncompressedAlacFrameToPcm()
@@ -577,6 +761,17 @@ public static class ParserSmokeTests
         return bytes;
     }
 
+    private static string PartialFrameHeaderBits(int sampleCount)
+    {
+        return "001"
+            + "0000"
+            + "000000000000"
+            + "1"
+            + "00"
+            + "1"
+            + Convert.ToString(sampleCount, 2).PadLeft(32, '0');
+    }
+
     private static byte[] CreateBcryptRsaFullPrivateBlob(RSAParameters parameters)
     {
         var modulusBytes = parameters.Modulus?.Length ?? throw new InvalidOperationException("RSA modulus is missing.");
@@ -633,5 +828,56 @@ public static class ParserSmokeTests
         var padded = new byte[length];
         value.CopyTo(padded.AsSpan(length - value.Length));
         return padded;
+    }
+
+    private sealed class StallingStream : Stream
+    {
+        private readonly byte[] initialBytes;
+        private bool initialBytesServed;
+
+        public StallingStream(byte[] initialBytes)
+        {
+            this.initialBytes = initialBytes;
+        }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!initialBytesServed)
+            {
+                initialBytesServed = true;
+                var count = Math.Min(buffer.Length, initialBytes.Length);
+                initialBytes.AsSpan(0, count).CopyTo(buffer.Span);
+                return count;
+            }
+
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
