@@ -79,25 +79,15 @@ try
         ["advertisedAddressFamilies"] = mdnsProfiles.Select(static profile => profile.Address.AddressFamily.ToString()).ToArray()
     });
 
-    if (!string.IsNullOrWhiteSpace(options.RaopKeyFile))
+    var keyLoad = RaopPrivateKeyLoader.LoadConfiguredOrBundledKeyBlob(options.RaopKeyFile);
+    appleChallengeResponder = new BcryptAppleChallengeResponder(localAddress, deviceId, keyLoad.KeyBlob);
+    aesKeyDecryptor = new BcryptRaopAesKeyDecryptor(keyLoad.KeyBlob);
+    logger.Log("information", LogStages.Startup, "raop_key_loaded", new Dictionary<string, object?>
     {
-        var keyPath = Path.GetFullPath(options.RaopKeyFile);
-        var keyBlob = RaopPrivateKeyLoader.LoadBase64KeyBlobFile(keyPath);
-        appleChallengeResponder = new BcryptAppleChallengeResponder(localAddress, deviceId, keyBlob);
-        aesKeyDecryptor = new BcryptRaopAesKeyDecryptor(keyBlob);
-        logger.Log("information", LogStages.Startup, "raop_key_loaded", new Dictionary<string, object?>
-        {
-            ["keyFileConfigured"] = true,
-            ["bytes"] = keyBlob.Length
-        });
-    }
-    else
-    {
-        logger.Log("warning", LogStages.Startup, "raop_key_not_configured", new Dictionary<string, object?>
-        {
-            ["impact"] = "Apple-Challenge requests cannot receive Apple-Response; iPhone may report unable to connect."
-        });
-    }
+        ["raopKeySource"] = keyLoad.Source,
+        ["bytes"] = keyLoad.Bytes,
+        ["bundledRaopCompatibilityKey"] = keyLoad.BundledRaopCompatibilityKey
+    });
 
     if (OperatingSystem.IsWindows())
     {
@@ -134,6 +124,8 @@ try
         ["hostName"] = mdnsProfiles[0].HostFullName,
         ["appleChallengeResponder"] = appleChallengeResponder is not null,
         ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
+        ["raopKeySource"] = keyLoad.Source,
+        ["bundledRaopCompatibilityKey"] = keyLoad.BundledRaopCompatibilityKey,
         ["airPlayPasswordConfigured"] = airPlayPasswordConfigured,
         ["pcmAudioSink"] = audioSink?.Name,
         ["dacpRemoteControl"] = true

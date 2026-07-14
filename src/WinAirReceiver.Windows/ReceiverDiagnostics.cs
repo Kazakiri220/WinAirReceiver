@@ -3,6 +3,7 @@
 using System.Text;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Control;
+using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Network;
 using WinAirReceiver.Playback;
 
@@ -13,7 +14,8 @@ internal static class ReceiverDiagnostics
     public static ReceiverDiagnosticsSnapshot Capture(
         ReceiverHost receiverHost,
         WindowsReceiverSettings settings,
-        string settingsPath)
+        string settingsPath,
+        NotificationRegistrationState? notificationRegistration = null)
     {
         IReadOnlyList<NetworkInterfaceCandidate> networkCandidates = Array.Empty<NetworkInterfaceCandidate>();
         string? networkError = null;
@@ -55,8 +57,12 @@ internal static class ReceiverDiagnostics
             networkError,
             audioDevices,
             audioDeviceError,
+            DiscoveryDiagnosticsRunner.Capture(receiverHost, settings),
+            notificationRegistration ?? NotificationRegistrationState.NotAttempted(portableMode: false, portableReason: null),
             receiverHost.NowPlaying,
-            receiverHost.RemoteControlStatus);
+            receiverHost.RemoteControlStatus,
+            receiverHost.CapturePipelineMetrics(),
+            receiverHost.GetPipelineMetricsHistory());
     }
 
     public static string FormatSummary(ReceiverDiagnosticsSnapshot snapshot)
@@ -69,21 +75,62 @@ internal static class ReceiverDiagnostics
         builder.AppendLine($"Settings version: {snapshot.Settings.SettingsVersion}");
         builder.AppendLine($"Receiver name: {snapshot.Settings.ReceiverName}");
         builder.AppendLine($"RTSP port: {snapshot.Settings.RtspPort}");
+        builder.AppendLine($"Local web service: {(snapshot.Settings.LocalWebServiceEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"HTTP port: {snapshot.Settings.HttpPort}");
+        builder.AppendLine($"File upload: {(snapshot.Settings.FileUploadEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"Status page: {(snapshot.Settings.StatusPageEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"Notifications fault toast: {(snapshot.Settings.NotificationFaultEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"Notifications disconnect toast: {(snapshot.Settings.NotificationUnexpectedDisconnectEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"Notifications connect toast: {(snapshot.Settings.NotificationSenderConnectedEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"Notifications available: {(snapshot.NotificationRegistration.NotificationsAvailable ? "yes" : "no")}");
+        builder.AppendLine($"Notifications portable mode: {(snapshot.NotificationRegistration.PortableMode ? "yes" : "no")}");
+        if (!string.IsNullOrWhiteSpace(snapshot.NotificationRegistration.Info))
+        {
+            builder.AppendLine($"Notifications info: {snapshot.NotificationRegistration.Info}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(snapshot.NotificationRegistration.Error))
+        {
+            builder.AppendLine($"Notifications registration issue: {snapshot.NotificationRegistration.Error}");
+        }
+
+        builder.AppendLine($"Receive folder: {snapshot.Settings.ReceiveFolder}");
+        builder.AppendLine($"Upload limit: {FormatBytes(snapshot.Settings.MaxUploadBytes)}");
+        builder.AppendLine($"Concurrent upload cap: {snapshot.Settings.MaxConcurrentUploads}");
         builder.AppendLine($"Selected interface: {snapshot.LocalAddress?.ToString() ?? "(not running)"}");
         builder.AppendLine($"Configured interface: {snapshot.Settings.InterfaceAddress ?? "(auto)"}");
         builder.AppendLine($"Data folder: {snapshot.Settings.ConfigDirectory}");
         builder.AppendLine($"Settings file: {snapshot.SettingsPath}");
         builder.AppendLine($"Current log: {snapshot.LogPath ?? "(none)"}");
-        builder.AppendLine($"RAOP key configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.RaopKeyFile)}");
-        builder.AppendLine($"Development RAOP key auto-detect: {snapshot.Settings.DevelopmentRaopKeyAutoDetect}");
+        builder.AppendLine($"External RAOP key configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.RaopKeyFile)}");
+        builder.AppendLine($"Bundled RAOP compatibility key: {string.IsNullOrWhiteSpace(snapshot.Settings.RaopKeyFile)}");
         builder.AppendLine($"AirPlay password configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.AirPlayPassword)}");
         builder.AppendLine($"AirPlay password protected at rest: {!string.IsNullOrWhiteSpace(snapshot.Settings.ProtectedAirPlayPassword)}");
+        builder.AppendLine($"MQTT events: {(snapshot.Settings.MqttEnabled ? "enabled" : "disabled")}");
+        builder.AppendLine($"MQTT broker configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.MqttBrokerHost)}");
+        builder.AppendLine($"MQTT username configured: {!string.IsNullOrWhiteSpace(snapshot.Settings.MqttUsername)}");
+        builder.AppendLine($"MQTT password protected at rest: {!string.IsNullOrWhiteSpace(snapshot.Settings.ProtectedMqttPassword)}");
+        if (snapshot.Settings.ValidationWarnings.Count > 0)
+        {
+            builder.AppendLine("Settings warnings:");
+            foreach (var warning in snapshot.Settings.ValidationWarnings)
+            {
+                builder.AppendLine($"  - {warning}");
+            }
+        }
+
         builder.AppendLine($"Audio output: {FormatAudioOutput(snapshot)}");
         builder.AppendLine($"DACP remote control: {FormatRemoteControlSummary(snapshot.RemoteControl)}");
         if (!string.IsNullOrWhiteSpace(snapshot.LastError))
         {
             builder.AppendLine($"Last error: {snapshot.LastError}");
         }
+
+        builder.AppendLine();
+        builder.Append(FormatPipelineMetrics(snapshot.PipelineMetrics));
+
+        builder.AppendLine();
+        builder.Append(FormatDiscoveryFindings(snapshot.DiscoveryFindings));
 
         builder.AppendLine();
         builder.Append(FormatNowPlaying(snapshot.NowPlaying));
@@ -137,6 +184,19 @@ internal static class ReceiverDiagnostics
         return builder.ToString();
     }
 
+    public static string FormatDiscoveryFindings(IReadOnlyList<WinAirReceiver.Diagnostics.DiscoveryFinding> findings)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("Discovery self-diagnosis:");
+        foreach (var finding in findings)
+        {
+            var fix = string.IsNullOrWhiteSpace(finding.FixAction) ? string.Empty : $" (fix: {finding.FixAction})";
+            builder.AppendLine($"  [{finding.Severity}] {finding.Id}: {finding.Message}{fix}");
+        }
+
+        return builder.ToString();
+    }
+
     public static string FormatNowPlaying(NowPlayingState state)
     {
         var builder = new StringBuilder();
@@ -164,17 +224,35 @@ internal static class ReceiverDiagnostics
         return builder.ToString();
     }
 
+    public static string FormatPipelineMetrics(PipelineMetricsSnapshot metrics)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("Pipeline metrics:");
+        builder.AppendLine($"  Packets received: {metrics.PacketsReceived}");
+        builder.AppendLine($"  Packets lost: {metrics.PacketsLost}");
+        builder.AppendLine($"  Jitter: {FormatMilliseconds(metrics.JitterMilliseconds)}");
+        builder.AppendLine($"  Buffer occupancy: {FormatFrames(metrics.BufferOccupancyFrames)}");
+        builder.AppendLine($"  Decode errors: {metrics.DecodeErrors}");
+        builder.AppendLine($"  Underruns: {metrics.Underruns}");
+        builder.AppendLine($"  Sampled: {metrics.CapturedAt:yyyy-MM-dd HH:mm:ss zzz}");
+        return builder.ToString();
+    }
+
     public static string FormatTroubleshootingHints(ReceiverDiagnosticsSnapshot snapshot)
     {
         var builder = new StringBuilder();
         builder.AppendLine("Network and firewall checks");
         builder.AppendLine();
+        builder.Append(FormatDiscoveryFindings(snapshot.DiscoveryFindings));
+        builder.AppendLine();
         builder.AppendLine("- Keep the iPhone and Windows PC on the same Wi-Fi/VLAN. Guest Wi-Fi or AP isolation can block AirPlay discovery.");
         builder.AppendLine("- Allow WinAirReceiver.Windows.exe on Private networks in Windows Defender Firewall.");
         builder.AppendLine($"- RTSP uses TCP {snapshot.Settings.RtspPort}; mDNS uses UDP 5353; RTP audio uses UDP ports allocated during SETUP.");
+        builder.AppendLine($"- If local web service is enabled, file upload/status HTTP uses TCP {snapshot.Settings.HttpPort}.");
+        builder.AppendLine("- File upload is unauthenticated on the LAN; leave it off on networks you do not trust.");
         builder.AppendLine("- If iPhone discovery works but playback never connects, check whether the firewall rule points at the exact exe path you launched.");
         builder.AppendLine("- If logs show mDNS responses but no RTSP client connection, restart the receiver, toggle the iPhone AirPlay route, and recheck the firewall prompt.");
-        builder.AppendLine("- If Apple devices report that they cannot connect, confirm the local RAOP key is configured. The key itself is never included in diagnostics exports.");
+        builder.AppendLine("- If Apple devices report that they cannot connect, clear any invalid external RAOP key file setting to use the bundled compatibility key. Key material is never included in diagnostics exports.");
         builder.AppendLine("- If AirPlay password is enabled, reselect the receiver on the sender and enter the current password when prompted.");
         builder.AppendLine("- Automatic network selection can publish on multiple eligible private IPv4 interfaces; set a configured interface to pin discovery/playback to one local address.");
         builder.AppendLine("- The tray host restarts discovery and RTSP sockets after Windows reports network address or availability changes.");
@@ -240,6 +318,20 @@ internal static class ReceiverDiagnostics
     private static string FormatNullable(string? value)
     {
         return string.IsNullOrWhiteSpace(value) ? "(none)" : value;
+    }
+
+    private static string FormatMilliseconds(double? value)
+    {
+        return value.HasValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{value.Value:0.###} ms")
+            : "(not yet measured)";
+    }
+
+    private static string FormatFrames(int? value)
+    {
+        return value.HasValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{value.Value} frames")
+            : "(not available)";
     }
 
     private static string FormatNullableDateTime(DateTimeOffset? value)

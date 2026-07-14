@@ -7,16 +7,50 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        var configDirectory = ReadOption(args, "--config-dir");
+        var nativeIntegrationOptions = NativeIntegrationStartupOptions.Create(
+            configDirectory,
+            HasOption(args, "--portable"));
+        FatalErrorReporter.Install(configDirectory);
+
+        if (FirewallRepairCommand.TryRun(args, out var firewallRepairExitCode))
+        {
+            return firewallRepairExitCode;
+        }
+
         if (WindowsSmokeCommand.TryRun(args, out var smokeExitCode))
         {
             return smokeExitCode;
         }
 
-        Application.SetHighDpiMode(HighDpiMode.SystemAware);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApplicationContext(ReadOption(args, "--config-dir")));
-        return 0;
+        if (LoopbackCaptureSmokeCommand.TryRun(args, out var loopbackSmokeExitCode))
+        {
+            return loopbackSmokeExitCode;
+        }
+
+        if (SenderDiscoverySmokeCommand.TryRun(args, out var senderDiscoverySmokeExitCode))
+        {
+            return senderDiscoverySmokeExitCode;
+        }
+
+        try
+        {
+            Application.SetHighDpiMode(HighDpiMode.SystemAware);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new TrayApplicationContext(configDirectory, nativeIntegrationOptions));
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException
+            or InvalidOperationException
+            or ArgumentException
+            or System.ComponentModel.Win32Exception
+            or System.Runtime.InteropServices.ExternalException)
+        {
+            FatalErrorReporter.Report(ex, "main");
+            return 2;
+        }
     }
 
     private static string? ReadOption(string[] args, string optionName)
@@ -32,5 +66,10 @@ internal static class Program
         }
 
         return null;
+    }
+
+    private static bool HasOption(string[] args, string optionName)
+    {
+        return args.Any(arg => string.Equals(arg, optionName, StringComparison.OrdinalIgnoreCase));
     }
 }

@@ -56,6 +56,11 @@ public static class SensitiveLogRedactor
         }
     }
 
+    public static string RedactText(string value)
+    {
+        return RedactSensitiveText(value);
+    }
+
     private static Dictionary<string, object?> RedactDictionary(IReadOnlyDictionary<string, object?> details, int depth)
     {
         var redacted = new Dictionary<string, object?>(StringComparer.Ordinal);

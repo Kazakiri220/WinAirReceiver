@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Net;
+using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Control;
 using WinAirReceiver.Network;
@@ -20,5 +21,9 @@ internal sealed record ReceiverDiagnosticsSnapshot(
     string? NetworkError,
     IReadOnlyList<WasapiAudioDeviceInfo> AudioDevices,
     string? AudioDeviceError,
+    IReadOnlyList<DiscoveryFinding> DiscoveryFindings,
+    NotificationRegistrationState NotificationRegistration,
     NowPlayingState NowPlaying,
-    DacpRemoteControlStatus RemoteControl);
+    DacpRemoteControlStatus RemoteControl,
+    PipelineMetricsSnapshot PipelineMetrics,
+    IReadOnlyList<PipelineMetricsSnapshot> PipelineMetricsHistory);

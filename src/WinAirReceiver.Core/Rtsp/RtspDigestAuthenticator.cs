@@ -49,11 +49,6 @@ public sealed class RtspDigestAuthenticator : IRtspRequestAuthenticator
             return AuthenticateDigest(request, value);
         }
 
-        if (string.Equals(scheme, "Basic", StringComparison.OrdinalIgnoreCase))
-        {
-            return AuthenticateBasic(value);
-        }
-
         return RtspAuthenticationResult.Failed("unsupported_authorization_scheme");
     }
 
@@ -171,29 +166,33 @@ public sealed class RtspDigestAuthenticator : IRtspRequestAuthenticator
             }
         }
 
-        return expectedResponses.Any(expectedResponse => FixedTimeEqualsHex(expectedResponse, response))
-            ? RtspAuthenticationResult.Success
-            : RtspAuthenticationResult.Failed(
-                qopProvided ? "digest_response_mismatch_qop" : "digest_response_mismatch",
-                new Dictionary<string, object?>
-                {
-                    ["usernameLength"] = username.Length,
-                    ["realmLength"] = requestRealm.Length,
-                    ["nonceLength"] = nonce.Length,
-                    ["uriLength"] = uri.Length,
-                    ["requestUriLength"] = request.RequestUri.Length,
-                    ["responseLength"] = response.Trim().Length,
-                    ["hasQop"] = qopProvided,
-                    ["hasNonceCount"] = parameters.ContainsKey("nc"),
-                    ["hasClientNonce"] = parameters.ContainsKey("cnonce"),
-                    ["usernameCandidateCount"] = usernameCandidates.Length,
-                    ["realmCandidateCount"] = realmCandidates.Length,
-                    ["uriCandidateCount"] = uriCandidates.Length,
-                    ["methodCandidateCount"] = methodCandidates.Length,
-                    ["encodingCandidateCount"] = passwordEncodings.Length,
-                    ["intermediateDigestCaseCandidateCount"] = intermediateDigestCaseCandidateCount,
-                    ["candidateCount"] = expectedResponses.Count
-                });
+        if (expectedResponses.Any(expectedResponse => FixedTimeEqualsHex(expectedResponse, response)))
+        {
+            nonces.TryRemove(nonce, out _);
+            return RtspAuthenticationResult.Success;
+        }
+
+        return RtspAuthenticationResult.Failed(
+            qopProvided ? "digest_response_mismatch_qop" : "digest_response_mismatch",
+            new Dictionary<string, object?>
+            {
+                ["usernameLength"] = username.Length,
+                ["realmLength"] = requestRealm.Length,
+                ["nonceLength"] = nonce.Length,
+                ["uriLength"] = uri.Length,
+                ["requestUriLength"] = request.RequestUri.Length,
+                ["responseLength"] = response.Trim().Length,
+                ["hasQop"] = qopProvided,
+                ["hasNonceCount"] = parameters.ContainsKey("nc"),
+                ["hasClientNonce"] = parameters.ContainsKey("cnonce"),
+                ["usernameCandidateCount"] = usernameCandidates.Length,
+                ["realmCandidateCount"] = realmCandidates.Length,
+                ["uriCandidateCount"] = uriCandidates.Length,
+                ["methodCandidateCount"] = methodCandidates.Length,
+                ["encodingCandidateCount"] = passwordEncodings.Length,
+                ["intermediateDigestCaseCandidateCount"] = intermediateDigestCaseCandidateCount,
+                ["candidateCount"] = expectedResponses.Count
+            });
     }
 
     private static void AddLegacyDigestResponses(HashSet<string> responses, string ha1, string nonce, string ha2)
@@ -213,23 +212,6 @@ public sealed class RtspDigestAuthenticator : IRtspRequestAuthenticator
     {
         responses.Add(Md5Hex($"{ha1}:{nonce}:{nonceCount}:{clientNonce}:{qop}:{ha2}", Encoding.ASCII));
         responses.Add(Md5Hex($"{ha1.ToUpperInvariant()}:{nonce}:{nonceCount}:{clientNonce}:{qop}:{ha2.ToUpperInvariant()}", Encoding.ASCII));
-    }
-
-    private RtspAuthenticationResult AuthenticateBasic(string value)
-    {
-        try
-        {
-            var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(value.Trim()));
-            var separator = decoded.IndexOf(':');
-            var decodedPassword = separator >= 0 ? decoded[(separator + 1)..] : decoded;
-            return FixedTimeEqualsText(password, decodedPassword)
-                ? RtspAuthenticationResult.Success
-                : RtspAuthenticationResult.Failed("basic_password_mismatch");
-        }
-        catch (FormatException)
-        {
-            return RtspAuthenticationResult.Failed("invalid_basic_authorization");
-        }
     }
 
     private bool IsKnownFreshNonce(string nonce)
@@ -373,13 +355,6 @@ public sealed class RtspDigestAuthenticator : IRtspRequestAuthenticator
         var expected = Encoding.ASCII.GetBytes(expectedHex.ToLowerInvariant());
         var actual = Encoding.ASCII.GetBytes(actualHex.Trim().ToLowerInvariant());
         return CryptographicOperations.FixedTimeEquals(expected, actual);
-    }
-
-    private static bool FixedTimeEqualsText(string expected, string actual)
-    {
-        var expectedBytes = Encoding.UTF8.GetBytes(expected);
-        var actualBytes = Encoding.UTF8.GetBytes(actual);
-        return CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
     }
 
     private static string EscapeQuotedValue(string value)

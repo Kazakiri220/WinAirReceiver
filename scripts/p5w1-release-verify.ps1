@@ -131,9 +131,11 @@ Invoke-Step "Validate smoke diagnostics zip" {
 
     $expectedEntries = @(
         "diagnostics-summary.txt",
+        "pipeline-metrics.json",
         "now-playing.json",
         "remote-control.json",
         "settings-redacted.json",
+        "discovery-diagnosis.json",
         "troubleshooting-hints.txt"
     ) | Sort-Object
 
@@ -154,12 +156,27 @@ Invoke-Step "Validate smoke result fields" {
     $result = Get-Content -LiteralPath $resultPath -Raw
     $requiredFragments = @(
         "PASS",
-        "settingsVersion=2",
+        "settingsVersion=6",
         "settingsMigrationSmoke=True",
+        "settingsValidationSmoke=True",
+        "fileUploadSmoke=True",
+        "fileUploadBrowserMultipartStored=True",
+        "statusPageSmoke=True",
+        "discoveryDiagnosisSmoke=True",
         "settingsResetClearedPassword=True",
         "settingsResetClearedRaopKey=True",
         "networkChangeRecoverySmoke=True",
-        "networkChangeRecoveryPolicySmoke=True"
+        "networkChangeRecoveryPolicySmoke=True",
+        "fatalErrorSmoke=True",
+        "versionStampSmoke=True",
+        "receiverUiStateSmoke=True",
+        "systemMediaProjectionSmoke=True",
+        "toastNotificationGateSmoke=True",
+        "nativeIntegrationSmoke=True",
+        "notificationRegistrationSmoke=True",
+        "notificationFaultEnabled=True",
+        "notificationUnexpectedDisconnectEnabled=True",
+        "notificationSenderConnectedEnabled=False"
     )
 
     foreach ($fragment in $requiredFragments) {

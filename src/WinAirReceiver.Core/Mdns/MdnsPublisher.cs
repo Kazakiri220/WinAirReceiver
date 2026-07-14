@@ -36,7 +36,7 @@ public sealed class MdnsPublisher : IAsyncDisposable
             ["serviceType"] = profile.ServiceType,
             ["instanceName"] = profile.InstanceName,
             ["hostName"] = profile.HostFullName,
-            ["rtspPort"] = profile.RtspPort,
+            ["port"] = profile.RtspPort,
             ["requiresPassword"] = profile.RequiresPassword
         });
 
@@ -88,10 +88,12 @@ public sealed class MdnsPublisher : IAsyncDisposable
             }
 
             var response = BuildResponse();
-            await client.SendAsync(response.AsMemory(), multicastEndpoint, cancellationToken).ConfigureAwait(false);
+            var responseEndpoint = GetResponseEndpoint(questions, result.RemoteEndPoint, multicastEndpoint);
+            await client.SendAsync(response.AsMemory(), responseEndpoint, cancellationToken).ConfigureAwait(false);
             logger.Log("information", LogStages.Discovery, "mdns_response_sent", new Dictionary<string, object?>
             {
                 ["remoteIp"] = result.RemoteEndPoint.Address.ToString(),
+                ["responseMode"] = responseEndpoint.Equals(multicastEndpoint) ? "multicast" : "unicast",
                 ["questionCount"] = questions.Count,
                 ["questionNames"] = questions.Select(static q => q.Name).ToArray(),
                 ["questionTypes"] = questions.Select(static q => q.Type).ToArray(),
@@ -192,22 +194,7 @@ public sealed class MdnsPublisher : IAsyncDisposable
 
     private bool ShouldRespond(IReadOnlyList<DnsQuestion> questions)
     {
-        foreach (var question in questions)
-        {
-            var name = Normalize(question.Name);
-            var type = question.Type;
-            if (type is 12 or 33 or 16 or 1 or 28 or 255)
-            {
-                if (name == Normalize(profile.ServiceType)
-                    || name == Normalize(profile.InstanceName)
-                    || name == Normalize(profile.HostFullName))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return questions.Any(QuestionMatchesProfile);
     }
 
     internal byte[] BuildResponseForTest() => BuildResponse();
@@ -215,6 +202,11 @@ public sealed class MdnsPublisher : IAsyncDisposable
     internal IPEndPoint MulticastEndpointForTest() => CreateMulticastEndpoint(ResolveInterfaceIndexForEndpoint());
 
     internal bool ShouldRespondForTest(params DnsQuestion[] questions) => ShouldRespond(questions);
+
+    internal IPEndPoint ResponseEndpointForTest(IPEndPoint remoteEndpoint, params DnsQuestion[] questions)
+    {
+        return GetResponseEndpoint(questions, remoteEndpoint, CreateMulticastEndpoint(ResolveInterfaceIndexForEndpoint()));
+    }
 
     private byte[] BuildResponse()
     {
@@ -229,6 +221,25 @@ public sealed class MdnsPublisher : IAsyncDisposable
     private static string Normalize(string value)
     {
         return value.TrimEnd('.').ToLowerInvariant() + ".";
+    }
+
+    private bool QuestionMatchesProfile(DnsQuestion question)
+    {
+        var name = Normalize(question.Name);
+        return question.Type is 12 or 33 or 16 or 1 or 28 or 255
+            && (name == Normalize(profile.ServiceType)
+                || name == Normalize(profile.InstanceName)
+                || name == Normalize(profile.HostFullName));
+    }
+
+    private IPEndPoint GetResponseEndpoint(
+        IReadOnlyList<DnsQuestion> questions,
+        IPEndPoint remoteEndpoint,
+        IPEndPoint multicastEndpoint)
+    {
+        return questions.Any(question => QuestionMatchesProfile(question) && (question.Class & 0x8000) != 0)
+            ? remoteEndpoint
+            : multicastEndpoint;
     }
 
     private IPEndPoint CreateMulticastEndpoint(long? interfaceIndex)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
 using System.Net.Sockets;
 using WinAirReceiver.Alac;
 using WinAirReceiver.Audio;
@@ -22,10 +23,16 @@ internal sealed class RtpUdpSession : IDisposable
     private readonly RaopAudioStreamContext? audioStream;
     private readonly IPcmAudioSink? audioSink;
     private readonly Action<RtspRuntimeActivity>? runtimeActivitySink;
+    private readonly IPipelineMetricsSink? pipelineMetricsSink;
     private readonly Task[] receiverTasks;
     private int disposed;
     private long playbackProblemCount;
     private long runtimeActivityProblemCount;
+    private bool hasPreviousAudioSequence;
+    private ushort previousAudioSequence;
+    private bool hasPreviousTransit;
+    private int previousTransit;
+    private double jitterRtpTicks;
 
     public RtpUdpSession(
         UdpClient dataClient,
@@ -36,7 +43,8 @@ internal sealed class RtpUdpSession : IDisposable
         string? rtspRemoteIp,
         RaopAudioStreamContext? audioStream,
         IPcmAudioSink? audioSink = null,
-        Action<RtspRuntimeActivity>? runtimeActivitySink = null)
+        Action<RtspRuntimeActivity>? runtimeActivitySink = null,
+        IPipelineMetricsSink? pipelineMetricsSink = null)
     {
         this.logger = logger;
         this.sessionId = sessionId;
@@ -44,6 +52,7 @@ internal sealed class RtpUdpSession : IDisposable
         this.audioStream = audioStream;
         this.audioSink = audioSink;
         this.runtimeActivitySink = runtimeActivitySink;
+        this.pipelineMetricsSink = pipelineMetricsSink;
 
         receiverTasks =
         [
@@ -213,7 +222,8 @@ internal sealed class RtpUdpSession : IDisposable
         if (!RtpPacketHeader.TryParse(packet, out var header)
             || !RtpPacketHeader.TryGetPayloadRange(packet, out _, out var payloadOffset, out var payloadLength))
         {
-            return null;
+            pipelineMetricsSink?.RecordDecodeError();
+            return new RaopAudioProcessingResult("invalid_rtp_packet", null, null, null);
         }
 
         if (header.PayloadType != audioStream.Format.PayloadType)
@@ -221,21 +231,82 @@ internal sealed class RtpUdpSession : IDisposable
             return new RaopAudioProcessingResult("payload_type_mismatch", null, null, null);
         }
 
+        RecordReceivedAudioPacket(header);
+
         if (!audioStream.CanDecrypt)
         {
+            pipelineMetricsSink?.RecordDecodeError();
             return new RaopAudioProcessingResult(audioStream.DecryptUnavailableReason, null, null, null);
         }
 
         try
         {
             var diagnostics = audioStream.DecodePayload(packet.AsSpan(payloadOffset, payloadLength));
+            if (diagnostics.Pcm is null)
+            {
+                pipelineMetricsSink?.RecordDecodeError();
+            }
+
             var playback = diagnostics.Pcm is { } decodedPcm ? WritePcmToSink(decodedPcm.Pcm, audioStream.Format) : null;
             return new RaopAudioProcessingResult(null, null, diagnostics, playback);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
         {
+            pipelineMetricsSink?.RecordDecodeError();
             return new RaopAudioProcessingResult("decrypt_or_decode_failed", ex.Message, null, null);
         }
+    }
+
+    private void RecordReceivedAudioPacket(RtpPacketHeader header)
+    {
+        if (pipelineMetricsSink is null || audioStream is null)
+        {
+            return;
+        }
+
+        pipelineMetricsSink.RecordPacketReceived();
+
+        if (!hasPreviousAudioSequence)
+        {
+            previousAudioSequence = header.SequenceNumber;
+            hasPreviousAudioSequence = true;
+            UpdateJitter(header);
+            return;
+        }
+
+        var sequenceDelta = (ushort)(header.SequenceNumber - previousAudioSequence);
+        if (sequenceDelta is > 0 and < 0x8000)
+        {
+            pipelineMetricsSink.RecordPacketLost(sequenceDelta - 1);
+            previousAudioSequence = header.SequenceNumber;
+            UpdateJitter(header);
+        }
+    }
+
+    private void UpdateJitter(RtpPacketHeader header)
+    {
+        if (audioStream is null || pipelineMetricsSink is null)
+        {
+            return;
+        }
+
+        var sampleRate = audioStream.Format.SampleRate;
+        var stopwatchTimestamp = Stopwatch.GetTimestamp();
+        var elapsedSeconds = stopwatchTimestamp / Stopwatch.Frequency;
+        var remainingStopwatchTicks = stopwatchTimestamp % Stopwatch.Frequency;
+        var arrivalTimestamp = unchecked((uint)((elapsedSeconds * sampleRate)
+            + ((remainingStopwatchTicks * (long)sampleRate) / Stopwatch.Frequency)));
+        var transit = unchecked((int)(arrivalTimestamp - header.Timestamp));
+        if (hasPreviousTransit)
+        {
+            var transitDelta = unchecked(transit - previousTransit);
+            var absoluteTransitDelta = Math.Abs((double)transitDelta);
+            jitterRtpTicks += (absoluteTransitDelta - jitterRtpTicks) / 16.0;
+            pipelineMetricsSink.UpdateJitter(TimeSpan.FromSeconds(jitterRtpTicks / sampleRate));
+        }
+
+        previousTransit = transit;
+        hasPreviousTransit = true;
     }
 
     private PcmAudioSinkWriteResult? WritePcmToSink(AlacPcmBuffer pcm, RaopAudioFormat format)
@@ -265,6 +336,7 @@ internal sealed class RtpUdpSession : IDisposable
 
         if (!result.Accepted || result.Error is not null || result.FramesDropped > 0)
         {
+            pipelineMetricsSink?.RecordUnderrun();
             var problemCount = Interlocked.Increment(ref playbackProblemCount);
             if (ShouldLogPacket(problemCount))
             {
@@ -282,6 +354,8 @@ internal sealed class RtpUdpSession : IDisposable
                 }, sessionId, rtspRemoteIp);
             }
         }
+
+        pipelineMetricsSink?.UpdateBufferOccupancy(result.PaddingFrames);
 
         return result;
     }

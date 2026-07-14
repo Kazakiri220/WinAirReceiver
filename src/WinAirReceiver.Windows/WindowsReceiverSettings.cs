@@ -2,6 +2,8 @@
 
 using System.Text.Json.Serialization;
 using WinAirReceiver.Configuration;
+using WinAirReceiver.Http;
+using WinAirReceiver.Windows.FileReceive;
 
 namespace WinAirReceiver.Windows;
 
@@ -19,8 +21,6 @@ internal sealed record WindowsReceiverSettings
 
     public string? RaopKeyFile { get; init; }
 
-    public bool DevelopmentRaopKeyAutoDetect { get; init; } = true;
-
     [JsonIgnore]
     public string? AirPlayPassword { get; init; }
 
@@ -31,6 +31,44 @@ internal sealed record WindowsReceiverSettings
     public bool FollowDefaultAudioOutputDevice { get; init; } = true;
 
     public bool StartReceiverOnLaunch { get; init; } = true;
+
+    public bool LocalWebServiceEnabled { get; init; }
+
+    public bool FileUploadEnabled { get; init; }
+
+    public bool StatusPageEnabled { get; init; }
+
+    public bool NotificationFaultEnabled { get; init; } = true;
+
+    public bool NotificationUnexpectedDisconnectEnabled { get; init; } = true;
+
+    public bool NotificationSenderConnectedEnabled { get; init; }
+
+    public int HttpPort { get; init; } = ReceiverDefaults.DefaultHttpPort;
+
+    public string ReceiveFolder { get; init; } = WindowsKnownFolders.GetDefaultReceiveFolder();
+
+    public long MaxUploadBytes { get; init; } = HttpServer.DefaultMaxUploadBytes;
+
+    public int MaxConcurrentUploads { get; init; } = ReceiveFolderUploadHandler.DefaultMaxConcurrentUploads;
+
+    public bool MqttEnabled { get; init; }
+
+    public string? MqttBrokerHost { get; init; }
+
+    public int MqttBrokerPort { get; init; } = 1883;
+
+    public string? MqttUsername { get; init; }
+
+    [JsonIgnore]
+    public string? MqttPassword { get; init; }
+
+    public string? ProtectedMqttPassword { get; init; }
+
+    public string MqttTopicPrefix { get; init; } = "winaireceiver";
+
+    [JsonIgnore]
+    public IReadOnlyList<string> ValidationWarnings { get; init; } = Array.Empty<string>();
 
     public ReceiverOptions ToReceiverOptions()
     {
@@ -47,7 +85,18 @@ internal sealed record WindowsReceiverSettings
             AudioOutputDeviceId = FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(AudioOutputDeviceId)
                 ? null
                 : AudioOutputDeviceId,
-            FollowDefaultAudioOutputDevice = FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(AudioOutputDeviceId)
+            FollowDefaultAudioOutputDevice = FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(AudioOutputDeviceId),
+            LocalWebServiceEnabled = LocalWebServiceEnabled,
+            FileUploadEnabled = FileUploadEnabled,
+            StatusPageEnabled = StatusPageEnabled,
+            HttpPort = HttpPort is <= 0 or > 65535 ? ReceiverDefaults.DefaultHttpPort : HttpPort,
+            ReceiveFolder = string.IsNullOrWhiteSpace(ReceiveFolder)
+                ? WindowsKnownFolders.GetDefaultReceiveFolder()
+                : ReceiveFolder,
+            MaxUploadBytes = MaxUploadBytes <= 0 ? HttpServer.DefaultMaxUploadBytes : Math.Min(MaxUploadBytes, HttpServer.MaxUploadBytesCeiling),
+            MaxConcurrentUploads = MaxConcurrentUploads <= 0
+                ? ReceiveFolderUploadHandler.DefaultMaxConcurrentUploads
+                : Math.Min(MaxConcurrentUploads, ReceiveFolderUploadHandler.MaxConcurrentUploadsCeiling)
         };
     }
 }

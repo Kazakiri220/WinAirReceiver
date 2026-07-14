@@ -1,5 +1,6 @@
 param(
     [string]$PublishDir = "",
+    [string]$Version = "",
     [switch]$NoRestore
 )
 
@@ -32,6 +33,10 @@ $argsList = @(
 
 if ($NoRestore) {
     $argsList += "--no-restore"
+}
+
+if ($Version) {
+    $argsList += "-p:Version=$Version"
 }
 
 Write-Host "Publishing WinAirReceiver.Windows..."

@@ -14,6 +14,7 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
     private readonly IDacpRemoteEndpointResolver endpointResolver;
     private readonly IDacpRemoteControlTransport transport;
     private DacpRemoteControlSession? currentSession;
+    private DacpRemoteEndpoint? cachedEndpoint;
     private DacpRemoteControlStatus status = DacpRemoteControlStatus.Empty;
     private bool disposed;
 
@@ -52,6 +53,7 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
             if (currentSession is null || !currentSession.SameControlIdentity(session))
             {
                 currentSession = session;
+                cachedEndpoint = null;
                 status = status with
                 {
                     HasSession = true,
@@ -107,6 +109,7 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
             }
 
             currentSession = null;
+            cachedEndpoint = null;
             status = status with
             {
                 HasSession = false,
@@ -133,9 +136,13 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
         ThrowIfDisposed();
 
         DacpRemoteControlSession? session;
+        DacpRemoteEndpoint? endpoint;
+        var endpointFromCache = false;
         lock (gate)
         {
             session = currentSession;
+            endpoint = cachedEndpoint;
+            endpointFromCache = endpoint is not null;
         }
 
         if (session is null)
@@ -156,21 +163,23 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
             ["localAddress"] = GetResolverLocalAddress(session).ToString()
         }, remoteIp: session.RemoteIp);
 
-        DacpRemoteEndpoint? endpoint;
-        try
+        if (endpoint is null)
         {
-            endpoint = await endpointResolver.ResolveAsync(session, GetResolverLocalAddress(session), cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException or FormatException or ObjectDisposedException)
-        {
-            var result = DacpRemoteControlResult.Failed(command, ex.Message);
-            UpdateCommandStatus(result);
-            logger.Log("warning", LogStages.Control, "dacp_remote_control_endpoint_resolve_failed", new Dictionary<string, object?>
+            try
             {
-                ["command"] = command.ToString(),
-                ["message"] = ex.Message
-            }, remoteIp: session.RemoteIp);
-            return result;
+                endpoint = await endpointResolver.ResolveAsync(session, GetResolverLocalAddress(session), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException or FormatException or ObjectDisposedException)
+            {
+                var result = DacpRemoteControlResult.Failed(command, ex.Message);
+                UpdateCommandStatus(result);
+                logger.Log("warning", LogStages.Control, "dacp_remote_control_endpoint_resolve_failed", new Dictionary<string, object?>
+                {
+                    ["command"] = command.ToString(),
+                    ["message"] = ex.Message
+                }, remoteIp: session.RemoteIp);
+                return result;
+            }
         }
 
         if (endpoint is null)
@@ -186,15 +195,26 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
             return result;
         }
 
+        if (!endpointFromCache)
+        {
+            CacheEndpoint(session, endpoint);
+        }
+
         try
         {
             var httpResult = await transport.SendAsync(endpoint, session, command, cancellationToken).ConfigureAwait(false);
+            if (!httpResult.Succeeded)
+            {
+                InvalidateCachedEndpoint(session, endpoint);
+            }
+
             var result = new DacpRemoteControlResult(command, httpResult.Succeeded, endpoint, httpResult.StatusCode, httpResult.Succeeded ? null : "DACP endpoint returned a non-success status code.");
             UpdateCommandStatus(result);
             logger.Log(httpResult.Succeeded ? "information" : "warning", LogStages.Control, "dacp_remote_control_command_sent", new Dictionary<string, object?>
             {
                 ["command"] = command.ToString(),
                 ["endpoint"] = endpoint.EndpointText,
+                ["endpointSource"] = endpointFromCache ? "cached" : "mdns",
                 ["statusCode"] = httpResult.StatusCode,
                 ["succeeded"] = httpResult.Succeeded
             }, remoteIp: session.RemoteIp);
@@ -202,6 +222,7 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or SocketException or ObjectDisposedException)
         {
+            InvalidateCachedEndpoint(session, endpoint);
             var result = DacpRemoteControlResult.Failed(command, ex.Message);
             UpdateCommandStatus(result with { Endpoint = endpoint });
             logger.Log("warning", LogStages.Control, "dacp_remote_control_command_failed", new Dictionary<string, object?>
@@ -246,6 +267,28 @@ public sealed class DacpRemoteControlService : IDacpRemoteControlSink, IDisposab
     private IPAddress GetResolverLocalAddress(DacpRemoteControlSession session)
     {
         return session.LocalAddress ?? localAddress;
+    }
+
+    private void CacheEndpoint(DacpRemoteControlSession session, DacpRemoteEndpoint endpoint)
+    {
+        lock (gate)
+        {
+            if (currentSession?.SameControlIdentity(session) == true)
+            {
+                cachedEndpoint = endpoint;
+            }
+        }
+    }
+
+    private void InvalidateCachedEndpoint(DacpRemoteControlSession session, DacpRemoteEndpoint endpoint)
+    {
+        lock (gate)
+        {
+            if (currentSession?.SameControlIdentity(session) == true && Equals(cachedEndpoint, endpoint))
+            {
+                cachedEndpoint = null;
+            }
+        }
     }
 
     private void ThrowIfDisposed()

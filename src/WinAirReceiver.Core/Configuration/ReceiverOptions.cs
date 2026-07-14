@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using WinAirReceiver.Http;
+
 namespace WinAirReceiver.Configuration;
 
 public sealed record ReceiverOptions
@@ -21,4 +23,18 @@ public sealed record ReceiverOptions
     public bool FollowDefaultAudioOutputDevice { get; init; } = true;
 
     public bool ReplaceActiveSession { get; init; } = true;
+
+    public bool LocalWebServiceEnabled { get; init; }
+
+    public bool FileUploadEnabled { get; init; }
+
+    public bool StatusPageEnabled { get; init; }
+
+    public int HttpPort { get; init; } = ReceiverDefaults.DefaultHttpPort;
+
+    public string? ReceiveFolder { get; init; }
+
+    public long MaxUploadBytes { get; init; } = HttpServer.DefaultMaxUploadBytes;
+
+    public int MaxConcurrentUploads { get; init; } = 3;
 }

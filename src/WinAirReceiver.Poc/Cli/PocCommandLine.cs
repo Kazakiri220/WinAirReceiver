@@ -56,7 +56,7 @@ internal static class PocCommandLine
           --rtsp-port <port>       RTSP listen port. Default: 5000
           --interface <ip>         Optional local IPv4 or IPv6 address to bind/publish.
           --config-dir <path>      Optional local config/log directory for PoC runs.
-          --raop-key-file <path>   Optional local RAOP private key blob file for Apple-Challenge.
+          --raop-key-file <path>   Optional external RAOP key file override.
           --airplay-password <v>   Optional AirPlay password advertised to clients.
           --run-seconds <seconds>  Optional test duration before automatic shutdown.
           -h, --help               Show help.

@@ -32,8 +32,17 @@ internal static class DiagnosticsLogExporter
         AddTextEntry(archive, "diagnostics-summary.txt", ReceiverDiagnostics.FormatSummary(snapshot));
         AddTextEntry(archive, "troubleshooting-hints.txt", ReceiverDiagnostics.FormatTroubleshootingHints(snapshot));
         AddTextEntry(archive, "settings-redacted.json", JsonSerializer.Serialize(CreateRedactedSettings(snapshot.Settings), JsonOptions));
+        AddTextEntry(archive, "discovery-diagnosis.json", JsonSerializer.Serialize(snapshot.DiscoveryFindings, JsonOptions));
         AddTextEntry(archive, "now-playing.json", JsonSerializer.Serialize(CreateRedactedNowPlaying(snapshot.NowPlaying), JsonOptions));
         AddTextEntry(archive, "remote-control.json", JsonSerializer.Serialize(snapshot.RemoteControl, JsonOptions));
+        AddTextEntry(
+            archive,
+            "pipeline-metrics.json",
+            JsonLineLogFormatter.RedactJsonLine(JsonSerializer.Serialize(new
+            {
+                snapshot.PipelineMetrics,
+                History = snapshot.PipelineMetricsHistory
+            }, JsonOptions)));
 
         if (Directory.Exists(snapshot.Settings.ConfigDirectory))
         {
@@ -52,12 +61,28 @@ internal static class DiagnosticsLogExporter
             settings.SettingsVersion,
             settings.ReceiverName,
             settings.RtspPort,
+            settings.LocalWebServiceEnabled,
+            settings.FileUploadEnabled,
+            settings.StatusPageEnabled,
+            settings.NotificationFaultEnabled,
+            settings.NotificationUnexpectedDisconnectEnabled,
+            settings.NotificationSenderConnectedEnabled,
+            settings.HttpPort,
+            settings.ReceiveFolder,
+            settings.MaxUploadBytes,
+            settings.MaxConcurrentUploads,
             settings.InterfaceAddress,
             settings.ConfigDirectory,
             RaopKeyConfigured = !string.IsNullOrWhiteSpace(settings.RaopKeyFile),
-            settings.DevelopmentRaopKeyAutoDetect,
+            BundledRaopCompatibilityKey = string.IsNullOrWhiteSpace(settings.RaopKeyFile),
+            settings.ValidationWarnings,
             AirPlayPasswordConfigured = !string.IsNullOrWhiteSpace(settings.AirPlayPassword),
             AirPlayPasswordProtected = !string.IsNullOrWhiteSpace(settings.ProtectedAirPlayPassword),
+            settings.MqttEnabled,
+            MqttBrokerConfigured = !string.IsNullOrWhiteSpace(settings.MqttBrokerHost),
+            MqttUsernameConfigured = !string.IsNullOrWhiteSpace(settings.MqttUsername),
+            MqttPasswordProtected = !string.IsNullOrWhiteSpace(settings.ProtectedMqttPassword),
+            settings.MqttBrokerPort,
             settings.AudioOutputDeviceId,
             settings.FollowDefaultAudioOutputDevice,
             settings.StartReceiverOnLaunch

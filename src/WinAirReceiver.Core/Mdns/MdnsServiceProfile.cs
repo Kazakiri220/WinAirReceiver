@@ -14,13 +14,19 @@ public sealed record MdnsServiceProfile(
     bool RequiresPassword = false,
     long? InterfaceIndex = null)
 {
-    public string ServiceType => ReceiverDefaults.RaopServiceType;
+    public string ServiceTypeOverride { get; init; } = ReceiverDefaults.RaopServiceType;
 
-    public string InstanceName => $"{BuildInstanceLabel(DeviceId, ReceiverName)}.{ServiceType}";
+    public string? InstanceLabelOverride { get; init; }
+
+    public IReadOnlyList<string>? TxtRecordsOverride { get; init; }
+
+    public string ServiceType => ServiceTypeOverride;
+
+    public string InstanceName => $"{InstanceLabelOverride ?? BuildRaopInstanceLabel(DeviceId, ReceiverName)}.{ServiceType}";
 
     public string HostFullName => $"{HostName}.local";
 
-    public IReadOnlyList<string> TxtRecords =>
+    public IReadOnlyList<string> TxtRecords => TxtRecordsOverride ??
     [
         "txtvers=1",
         "tp=UDP",
@@ -50,7 +56,24 @@ public sealed record MdnsServiceProfile(
         return new MdnsServiceProfile(deviceId, receiverName, hostName, address, rtspPort, requiresPassword, resolvedInterfaceIndex);
     }
 
-    private static string BuildInstanceLabel(string deviceId, string receiverName)
+    public static MdnsServiceProfile CreateHttp(
+        string deviceId,
+        string receiverName,
+        IPAddress address,
+        int httpPort,
+        long? interfaceIndex = null)
+    {
+        var hostName = $"winaireceiver-{deviceId.ToLowerInvariant()}";
+        var resolvedInterfaceIndex = interfaceIndex ?? GetAddressScopeId(address);
+        return new MdnsServiceProfile(deviceId, receiverName, hostName, address, httpPort, RequiresPassword: false, resolvedInterfaceIndex)
+        {
+            ServiceTypeOverride = ReceiverDefaults.HttpServiceType,
+            InstanceLabelOverride = $"{BuildHttpInstanceLabel(receiverName)} Files",
+            TxtRecordsOverride = ["path=/"]
+        };
+    }
+
+    private static string BuildRaopInstanceLabel(string deviceId, string receiverName)
     {
         var sanitizedName = string.Join(' ', receiverName.Split(['.', '\\', '/'], StringSplitOptions.RemoveEmptyEntries)).Trim();
         if (string.IsNullOrWhiteSpace(sanitizedName))
@@ -66,6 +89,12 @@ public sealed record MdnsServiceProfile(
         }
 
         return prefix + sanitizedName;
+    }
+
+    private static string BuildHttpInstanceLabel(string receiverName)
+    {
+        var sanitizedName = string.Join(' ', receiverName.Split(['.', '\\', '/'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+        return string.IsNullOrWhiteSpace(sanitizedName) ? ReceiverDefaults.DefaultReceiverName : sanitizedName;
     }
 
     private static long? GetAddressScopeId(IPAddress address)

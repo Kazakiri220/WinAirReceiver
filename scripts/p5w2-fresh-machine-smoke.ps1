@@ -213,12 +213,27 @@ try {
             "PASS",
             "settingsCreated=True",
             "raopKeyConfigured=False",
+            "bundledRaopCompatibilityKey=True",
             "requireNoRaopKey=True",
             "requireNoRaopKeySatisfied=True",
             "settingsMigrationSmoke=True",
+            "settingsValidationSmoke=True",
+            "fileUploadSmoke=True",
+            "statusPageSmoke=True",
+            "discoveryDiagnosisSmoke=True",
             "settingsResetClearedRaopKey=True",
             "networkChangeRecoverySmoke=True",
-            "networkChangeRecoveryPolicySmoke=True"
+            "networkChangeRecoveryPolicySmoke=True",
+            "fatalErrorSmoke=True",
+            "versionStampSmoke=True",
+            "receiverUiStateSmoke=True",
+            "systemMediaProjectionSmoke=True",
+            "toastNotificationGateSmoke=True",
+            "nativeIntegrationSmoke=True",
+            "notificationRegistrationSmoke=True",
+            "notificationFaultEnabled=True",
+            "notificationUnexpectedDisconnectEnabled=True",
+            "notificationSenderConnectedEnabled=False"
         )
 
         foreach ($fragment in $requiredFragments) {
@@ -242,9 +257,11 @@ try {
             $actualEntries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
             $expectedEntries = @(
                 "diagnostics-summary.txt",
+                "pipeline-metrics.json",
                 "now-playing.json",
                 "remote-control.json",
                 "settings-redacted.json",
+                "discovery-diagnosis.json",
                 "troubleshooting-hints.txt"
             ) | Sort-Object
 
@@ -265,6 +282,12 @@ try {
                         -or $text.IndexOf('"raopKeyConfigured": false', [System.StringComparison]::OrdinalIgnoreCase) -ge 0
                     if (-not $settingsShowsNoRaopKey) {
                         throw "settings-redacted.json does not show raopKeyConfigured=false."
+                    }
+
+                    $settingsShowsBundledKey = $entry.FullName -ne "settings-redacted.json" `
+                        -or $text.IndexOf('"bundledRaopCompatibilityKey": true', [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+                    if (-not $settingsShowsBundledKey) {
+                        throw "settings-redacted.json does not show bundledRaopCompatibilityKey=true."
                     }
                 }
                 finally {

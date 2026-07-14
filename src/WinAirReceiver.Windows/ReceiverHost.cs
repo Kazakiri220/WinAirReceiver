@@ -6,11 +6,13 @@ using WinAirReceiver.Audio;
 using WinAirReceiver.Configuration;
 using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
+using WinAirReceiver.Http;
 using WinAirReceiver.Mdns;
 using WinAirReceiver.Network;
 using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
+using WinAirReceiver.Windows.FileReceive;
 
 namespace WinAirReceiver.Windows;
 
@@ -22,6 +24,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
     private NowPlayingState nowPlaying = NowPlayingState.Empty;
     private DacpRemoteControlStatus remoteControlStatus = DacpRemoteControlStatus.Empty;
     private DateTimeOffset? lastRtpDataActivityAt;
+    private PipelineMetricsRecorder? pipelineMetrics;
     private bool disposed;
 
     public event EventHandler? StateChanged;
@@ -71,6 +74,29 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         }
     }
 
+    public PipelineMetricsSnapshot CapturePipelineMetrics()
+    {
+        PipelineMetricsRecorder? recorder;
+        lock (gate)
+        {
+            recorder = pipelineMetrics;
+        }
+
+        return recorder?.Capture(DateTimeOffset.UtcNow)
+            ?? new PipelineMetricsSnapshot(DateTimeOffset.UtcNow, 0, 0, null, null, 0, 0);
+    }
+
+    public IReadOnlyList<PipelineMetricsSnapshot> GetPipelineMetricsHistory()
+    {
+        PipelineMetricsRecorder? recorder;
+        lock (gate)
+        {
+            recorder = pipelineMetrics;
+        }
+
+        return recorder?.GetHistory() ?? Array.Empty<PipelineMetricsSnapshot>();
+    }
+
     public async Task StartAsync(ReceiverOptions options)
     {
         ThrowIfDisposed();
@@ -89,6 +115,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             nowPlaying = NowPlayingState.Empty;
             remoteControlStatus = DacpRemoteControlStatus.Empty;
             lastRtpDataActivityAt = null;
+            pipelineMetrics = null;
         }
 
         OnStateChanged();
@@ -107,6 +134,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 LogPath = createdRuntime.Logger.LogPath;
                 LocalAddress = createdRuntime.LocalAddress;
                 remoteControlStatus = createdRuntime.DacpRemoteControl.Status;
+                pipelineMetrics = createdRuntime.PipelineMetrics;
             }
 
             OnStateChanged();
@@ -199,6 +227,15 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
     public void LogStartupEvent(string level, string eventName, IReadOnlyDictionary<string, object?>? details = null)
     {
+        LogEvent(level, LogStages.Startup, eventName, details);
+    }
+
+    public void LogEvent(
+        string level,
+        string stage,
+        string eventName,
+        IReadOnlyDictionary<string, object?>? details = null)
+    {
         ThrowIfDisposed();
 
         ReceiverRuntime? currentRuntime;
@@ -207,7 +244,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             currentRuntime = runtime;
         }
 
-        currentRuntime?.Logger.Log(level, LogStages.Startup, eventName, details);
+        currentRuntime?.Logger.Log(level, stage, eventName, details);
     }
 
     private void HandleRtspRuntimeActivity(RtspRuntimeActivity activity)
@@ -267,6 +304,16 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                     requiresPassword: airPlayPasswordConfigured,
                     interfaceIndex: candidate.InterfaceIndex))
                 .ToArray();
+            var httpMdnsProfiles = options.LocalWebServiceEnabled
+                ? networkSelection.AdvertisedCandidates
+                    .Select(candidate => MdnsServiceProfile.CreateHttp(
+                        deviceId,
+                        options.ReceiverName,
+                        candidate.Address,
+                        options.HttpPort,
+                        candidate.InterfaceIndex))
+                    .ToArray()
+                : [];
 
             logger.Log("information", LogStages.Startup, "network_selection", new Dictionary<string, object?>
             {
@@ -278,31 +325,20 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 ["rtspListenAddress"] = networkSelection.RtspListenAddress.ToString(),
                 ["rtspListenAddressFamily"] = networkSelection.RtspListenAddress.AddressFamily.ToString(),
                 ["advertisedAddressCount"] = mdnsProfiles.Length,
+                ["httpAdvertisedAddressCount"] = httpMdnsProfiles.Length,
                 ["advertisedAddresses"] = mdnsProfiles.Select(static profile => profile.Address.ToString()).ToArray(),
                 ["advertisedAddressFamilies"] = mdnsProfiles.Select(static profile => profile.Address.AddressFamily.ToString()).ToArray()
             });
 
-            BcryptAppleChallengeResponder? appleChallengeResponder = null;
-            BcryptRaopAesKeyDecryptor? aesKeyDecryptor = null;
-            if (!string.IsNullOrWhiteSpace(options.RaopKeyFile))
+            var keyLoad = RaopPrivateKeyLoader.LoadConfiguredOrBundledKeyBlob(options.RaopKeyFile);
+            BcryptAppleChallengeResponder? appleChallengeResponder = new(localAddress, deviceId, keyLoad.KeyBlob);
+            BcryptRaopAesKeyDecryptor? aesKeyDecryptor = new(keyLoad.KeyBlob);
+            logger.Log("information", LogStages.Startup, "raop_key_loaded", new Dictionary<string, object?>
             {
-                var keyPath = Path.GetFullPath(options.RaopKeyFile);
-                var keyBlob = RaopPrivateKeyLoader.LoadBase64KeyBlobFile(keyPath);
-                appleChallengeResponder = new BcryptAppleChallengeResponder(localAddress, deviceId, keyBlob);
-                aesKeyDecryptor = new BcryptRaopAesKeyDecryptor(keyBlob);
-                logger.Log("information", LogStages.Startup, "raop_key_loaded", new Dictionary<string, object?>
-                {
-                    ["keyFileConfigured"] = true,
-                    ["bytes"] = keyBlob.Length
-                });
-            }
-            else
-            {
-                logger.Log("warning", LogStages.Startup, "raop_key_not_configured", new Dictionary<string, object?>
-                {
-                    ["impact"] = "Apple-Challenge requests cannot receive Apple-Response; iPhone may report unable to connect."
-                });
-            }
+                ["raopKeySource"] = keyLoad.Source,
+                ["bytes"] = keyLoad.Bytes,
+                ["bundledRaopCompatibilityKey"] = keyLoad.BundledRaopCompatibilityKey
+            });
 
             IPcmAudioSink? audioSink = null;
             if (OperatingSystem.IsWindows())
@@ -323,12 +359,35 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 });
             }
 
-            var mdnsPublishers = mdnsProfiles.Select(profile => new MdnsPublisher(profile, logger)).ToArray();
+            var mdnsPublishers = mdnsProfiles
+                .Concat(httpMdnsProfiles)
+                .Select(profile => new MdnsPublisher(profile, logger))
+                .ToArray();
             var dacpRemoteControl = new DacpRemoteControlService(localAddress, logger);
             dacpRemoteControl.StatusChanged += DacpRemoteControlStatusChanged;
             var requestAuthenticator = airPlayPasswordConfigured
                 ? new RtspDigestAuthenticator(options.AirPlayPassword!, options.ReceiverName)
                 : null;
+            var metricsRecorder = new PipelineMetricsRecorder();
+            IUploadHandler uploadHandler = DisabledUploadHandler.Instance;
+            if (options.LocalWebServiceEnabled && options.FileUploadEnabled)
+            {
+                uploadHandler = new ReceiveFolderUploadHandler(
+                    options.ReceiveFolder ?? WindowsKnownFolders.GetDefaultReceiveFolder(),
+                    logger,
+                    options.MaxConcurrentUploads);
+
+                var cloudSyncWarning = ReceiveFolderUploadHandler.GetCloudSyncWarning(
+                    options.ReceiveFolder ?? WindowsKnownFolders.GetDefaultReceiveFolder());
+                if (!string.IsNullOrWhiteSpace(cloudSyncWarning))
+                {
+                    logger.Log("warning", LogStages.FileReceive, "receive_folder_cloud_sync_warning", new Dictionary<string, object?>
+                    {
+                        ["message"] = cloudSyncWarning
+                    });
+                }
+            }
+
             var rtspServer = new RtspServer(
                 networkSelection.RtspListenAddress,
                 options.RtspPort,
@@ -339,7 +398,19 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 this,
                 dacpRemoteControl,
                 requestAuthenticator,
-                HandleRtspRuntimeActivity);
+                HandleRtspRuntimeActivity,
+                pipelineMetricsSink: metricsRecorder);
+            var httpServer = options.LocalWebServiceEnabled
+                ? new HttpServer(
+                    networkSelection.RtspListenAddress,
+                    options.HttpPort,
+                    logger,
+                    uploadHandler,
+                    options.FileUploadEnabled,
+                    options.MaxUploadBytes,
+                    statusProvider: new ReceiverLocalWebStatusProvider(this, options),
+                    statusPageEnabled: options.StatusPageEnabled)
+                : null;
 
             logger.Log("information", LogStages.Startup, "windows_receiver_startup", new Dictionary<string, object?>
             {
@@ -351,14 +422,23 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 ["interfaceIndex"] = selectedCandidate.InterfaceIndex,
                 ["rtspListenAddress"] = networkSelection.RtspListenAddress.ToString(),
                 ["rtspListenAddressFamily"] = networkSelection.RtspListenAddress.AddressFamily.ToString(),
+                ["httpPort"] = options.HttpPort,
+                ["localWebServiceEnabled"] = options.LocalWebServiceEnabled,
+                ["fileUploadEnabled"] = options.FileUploadEnabled,
+                ["statusPageEnabled"] = options.StatusPageEnabled,
+                ["maxUploadBytes"] = options.MaxUploadBytes,
+                ["maxConcurrentUploads"] = options.MaxConcurrentUploads,
                 ["multiInterface"] = networkSelection.IsMultiInterface,
                 ["advertisedAddressCount"] = mdnsProfiles.Length,
+                ["httpAdvertisedAddressCount"] = httpMdnsProfiles.Length,
                 ["configDirectory"] = configDirectory,
                 ["logPath"] = logger.LogPath,
                 ["instanceName"] = mdnsProfiles[0].InstanceName,
                 ["hostName"] = mdnsProfiles[0].HostFullName,
                 ["appleChallengeResponder"] = appleChallengeResponder is not null,
                 ["raopAesKeyDecryptor"] = aesKeyDecryptor is not null,
+                ["raopKeySource"] = keyLoad.Source,
+                ["bundledRaopCompatibilityKey"] = keyLoad.BundledRaopCompatibilityKey,
                 ["airPlayPasswordConfigured"] = airPlayPasswordConfigured,
                 ["pcmAudioSink"] = audioSink?.Name,
                 ["nowPlayingSink"] = true,
@@ -372,10 +452,12 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 logger,
                 mdnsPublishers,
                 rtspServer,
+                httpServer,
                 appleChallengeResponder,
                 aesKeyDecryptor,
                 audioSink,
-                dacpRemoteControl);
+                dacpRemoteControl,
+                metricsRecorder);
         }
         catch
         {
@@ -392,7 +474,10 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             await Task.WhenAll(
                 runningRuntime.MdnsPublishers
                     .Select(publisher => publisher.RunAsync(runningRuntime.Cancellation.Token))
-                    .Append(runningRuntime.RtspServer.RunAsync(runningRuntime.Cancellation.Token))).ConfigureAwait(false);
+                    .Append(runningRuntime.RtspServer.RunAsync(runningRuntime.Cancellation.Token))
+                    .Concat(runningRuntime.HttpServer is null
+                        ? []
+                        : [runningRuntime.HttpServer.RunAsync(runningRuntime.Cancellation.Token)])).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (runningRuntime.Cancellation.IsCancellationRequested)
         {
@@ -515,6 +600,40 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         OnNowPlayingChanged();
     }
 
+    private sealed class ReceiverLocalWebStatusProvider(ReceiverHost receiverHost, ReceiverOptions options) : ILocalWebStatusProvider
+    {
+        public LocalWebStatusSnapshot GetStatusSnapshot()
+        {
+            var nowPlaying = receiverHost.NowPlaying;
+            var remoteControl = receiverHost.RemoteControlStatus;
+            var state = receiverHost.State;
+            return new LocalWebStatusSnapshot(
+                Running: state == ReceiverHostState.Running,
+                Faulted: state == ReceiverHostState.Faulted,
+                FaultCategory: state == ReceiverHostState.Faulted ? "receiver_fault" : null,
+                ReceiverName: options.ReceiverName,
+                SenderConnected: remoteControl.HasSession,
+                NowPlaying: new LocalWebNowPlayingSnapshot(
+                    nowPlaying.Title,
+                    nowPlaying.Artist,
+                    nowPlaying.Album,
+                    nowPlaying.Progress?.Duration.TotalSeconds,
+                    nowPlaying.Progress?.Position.TotalSeconds,
+                    nowPlaying.ArtworkByteCount > 0),
+                Volume: new LocalWebVolumeSnapshot(nowPlaying.Volume?.Decibels, nowPlaying.Volume?.Muted),
+                Upload: new LocalWebUploadSnapshot(options.FileUploadEnabled, options.MaxUploadBytes),
+                PipelineMetrics: receiverHost.CapturePipelineMetrics());
+        }
+
+        public LocalWebArtworkSnapshot? GetArtworkSnapshot()
+        {
+            var nowPlaying = receiverHost.NowPlaying;
+            return nowPlaying.ArtworkBytes is { Length: > 0 } bytes
+                ? new LocalWebArtworkSnapshot(bytes, nowPlaying.ArtworkMimeType ?? "application/octet-stream")
+                : null;
+        }
+    }
+
     private sealed class ReceiverRuntime : IAsyncDisposable
     {
         public ReceiverRuntime(
@@ -522,19 +641,29 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             WindowsStructuredLogger logger,
             IReadOnlyList<MdnsPublisher> mdnsPublishers,
             RtspServer rtspServer,
+            HttpServer? httpServer,
             BcryptAppleChallengeResponder? appleChallengeResponder,
             BcryptRaopAesKeyDecryptor? aesKeyDecryptor,
             IPcmAudioSink? audioSink,
-            DacpRemoteControlService dacpRemoteControl)
+            DacpRemoteControlService dacpRemoteControl,
+            PipelineMetricsRecorder pipelineMetrics)
         {
             LocalAddress = localAddress;
             Logger = logger;
             MdnsPublishers = mdnsPublishers;
             RtspServer = rtspServer;
+            HttpServer = httpServer;
             AppleChallengeResponder = appleChallengeResponder;
             AesKeyDecryptor = aesKeyDecryptor;
             AudioSink = audioSink;
             DacpRemoteControl = dacpRemoteControl;
+            PipelineMetrics = pipelineMetrics;
+            PipelineMetrics.Sample(DateTimeOffset.UtcNow);
+            PipelineMetricsSampler = new System.Threading.Timer(
+                static state => ((PipelineMetricsRecorder)state!).Sample(DateTimeOffset.UtcNow),
+                PipelineMetrics,
+                TimeSpan.FromSeconds(1),
+                TimeSpan.FromSeconds(1));
         }
 
         public IPAddress LocalAddress { get; }
@@ -547,6 +676,8 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
         public RtspServer RtspServer { get; }
 
+        public HttpServer? HttpServer { get; }
+
         public BcryptAppleChallengeResponder? AppleChallengeResponder { get; }
 
         public BcryptRaopAesKeyDecryptor? AesKeyDecryptor { get; }
@@ -555,9 +686,14 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
         public DacpRemoteControlService DacpRemoteControl { get; }
 
+        public PipelineMetricsRecorder PipelineMetrics { get; }
+
+        private System.Threading.Timer PipelineMetricsSampler { get; }
+
         public async ValueTask DisposeAsync()
         {
             Cancellation.Cancel();
+            PipelineMetricsSampler.Dispose();
             foreach (var publisher in MdnsPublishers)
             {
                 await publisher.DisposeAsync().ConfigureAwait(false);

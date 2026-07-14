@@ -16,11 +16,16 @@ internal sealed class RtspSessionState : IDisposable
     private UdpPortLease? timingPort;
     private RtpUdpSession? rtpSession;
     private readonly IPcmAudioSink? audioSink;
+    private readonly IPipelineMetricsSink? pipelineMetricsSink;
 
-    public RtspSessionState(IPAddress localAddress, IPcmAudioSink? audioSink = null)
+    public RtspSessionState(
+        IPAddress localAddress,
+        IPcmAudioSink? audioSink = null,
+        IPipelineMetricsSink? pipelineMetricsSink = null)
     {
         LocalAddress = localAddress;
         this.audioSink = audioSink;
+        this.pipelineMetricsSink = pipelineMetricsSink;
         SessionId = Guid.NewGuid().ToString("N")[..16];
     }
 
@@ -86,7 +91,8 @@ internal sealed class RtspSessionState : IDisposable
             remoteIp,
             AudioStream,
             audioSink,
-            runtimeActivitySink);
+            runtimeActivitySink,
+            pipelineMetricsSink);
     }
 
     public void Dispose()

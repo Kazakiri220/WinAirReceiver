@@ -103,6 +103,10 @@ if (-not $SkipPublish) {
         PublishDir = $PublishDir
     }
 
+    if ($Version -match '^[0-9]+(\.[0-9]+){1,3}([-+][A-Za-z0-9.-]+)?$') {
+        $publishArgs.Version = $Version
+    }
+
     if ($NoRestore) {
         $publishArgs.NoRestore = $true
     }
@@ -173,6 +177,7 @@ $exeHash = Get-Sha256Hex -Path (Join-Path $stageDir "WinAirReceiver.Windows.exe"
     "exeSha256=$exeHash",
     "contents=WinAirReceiver.Windows.exe, LICENSE.txt, README.md, README.zh-CN.md, release-notes.md",
     "symbolsExcluded=True",
+    "bundledCompatKey=True",
     "secretsExcluded=True"
 ) | Set-Content -LiteralPath $manifestPath -Encoding ASCII
 

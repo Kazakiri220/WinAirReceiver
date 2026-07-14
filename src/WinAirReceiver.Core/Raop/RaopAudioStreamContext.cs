@@ -8,11 +8,17 @@ public sealed class RaopAudioStreamContext
 {
     private readonly RaopAesCbcAudioDecryptor? decryptor;
 
-    public RaopAudioStreamContext(RaopAudioFormat format, byte[]? aesKey, byte[]? aesIv)
+    public RaopAudioStreamContext(RaopAudioFormat format, byte[]? aesKey, byte[]? aesIv, bool encryptionEnabled = true)
     {
         Format = format;
+        EncryptionEnabled = encryptionEnabled;
         AesKeyBytes = aesKey?.Length;
         AesIvBytes = aesIv?.Length;
+
+        if (!EncryptionEnabled)
+        {
+            return;
+        }
 
         if (aesKey is null || aesIv is null)
         {
@@ -35,18 +41,22 @@ public sealed class RaopAudioStreamContext
 
     public int? AesIvBytes { get; }
 
-    public bool CanDecrypt => decryptor is not null;
+    public bool EncryptionEnabled { get; }
+
+    public bool CanDecrypt => !EncryptionEnabled || decryptor is not null;
 
     public string? DecryptUnavailableReason { get; }
 
     public RaopAudioPacketDiagnostics DecodePayload(ReadOnlySpan<byte> payload)
     {
-        if (decryptor is null)
+        if (EncryptionEnabled && decryptor is null)
         {
             throw new InvalidOperationException("RAOP audio stream does not have a usable AES key and IV.");
         }
 
-        var decrypted = decryptor.Decrypt(payload);
+        var decrypted = EncryptionEnabled
+            ? decryptor!.Decrypt(payload)
+            : new RaopDecryptedAudioPayload(payload.ToArray(), 0, payload.Length);
         _ = AlacFrameHeaderParser.TryParse(decrypted.Frame, Format, out var metadata, out var error);
         AlacDecodeResult? pcm = null;
         string? pcmError = null;

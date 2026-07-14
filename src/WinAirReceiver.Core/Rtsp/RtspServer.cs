@@ -15,9 +15,11 @@ namespace WinAirReceiver.Rtsp;
 public sealed class RtspServer
 {
     private const string PublicMethods = "ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET";
+    public const int DefaultMaxConcurrentClients = 16;
 
     private readonly IPAddress localAddress;
     private readonly int port;
+    private readonly int maxConcurrentClients;
     private readonly IStructuredLogger logger;
     private readonly IAppleChallengeResponder? challengeResponder;
     private readonly IRaopAesKeyDecryptor? aesKeyDecryptor;
@@ -26,6 +28,7 @@ public sealed class RtspServer
     private readonly IDacpRemoteControlSink? dacpRemoteControlSink;
     private readonly IRtspRequestAuthenticator? requestAuthenticator;
     private readonly Action<RtspRuntimeActivity>? runtimeActivitySink;
+    private readonly IPipelineMetricsSink? pipelineMetricsSink;
     private readonly object activeSessionLock = new();
     private readonly object playbackVolumeLock = new();
     private RtspSessionState? activeSession;
@@ -43,10 +46,18 @@ public sealed class RtspServer
         INowPlayingSink? nowPlayingSink = null,
         IDacpRemoteControlSink? dacpRemoteControlSink = null,
         IRtspRequestAuthenticator? requestAuthenticator = null,
-        Action<RtspRuntimeActivity>? runtimeActivitySink = null)
+        Action<RtspRuntimeActivity>? runtimeActivitySink = null,
+        int maxConcurrentClients = DefaultMaxConcurrentClients,
+        IPipelineMetricsSink? pipelineMetricsSink = null)
     {
+        if (maxConcurrentClients <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxConcurrentClients), "RTSP concurrent client cap must be positive.");
+        }
+
         this.localAddress = localAddress;
         this.port = port;
+        this.maxConcurrentClients = maxConcurrentClients;
         this.logger = logger;
         this.challengeResponder = challengeResponder;
         this.aesKeyDecryptor = aesKeyDecryptor;
@@ -55,6 +66,7 @@ public sealed class RtspServer
         this.dacpRemoteControlSink = dacpRemoteControlSink;
         this.requestAuthenticator = requestAuthenticator;
         this.runtimeActivitySink = runtimeActivitySink;
+        this.pipelineMetricsSink = pipelineMetricsSink;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -73,9 +85,11 @@ public sealed class RtspServer
                 ["pcmAudioSink"] = audioSink?.Name,
                 ["nowPlayingSink"] = nowPlayingSink is not null,
                 ["dacpRemoteControlSink"] = dacpRemoteControlSink is not null,
-                ["rtspAuthentication"] = requestAuthenticator?.IsEnabled == true
+                ["rtspAuthentication"] = requestAuthenticator?.IsEnabled == true,
+                ["maxConcurrentClients"] = maxConcurrentClients
         });
 
+        using var connectionSlots = new SemaphoreSlim(maxConcurrentClients, maxConcurrentClients);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -90,7 +104,27 @@ public sealed class RtspServer
                     break;
                 }
 
-                _ = Task.Run(() => HandleClientAsync(client, cancellationToken), CancellationToken.None);
+                if (!connectionSlots.Wait(0))
+                {
+                    logger.Log("warning", LogStages.Rtsp, "rtsp_connection_cap_exceeded", new Dictionary<string, object?>
+                    {
+                        ["maxConcurrentClients"] = maxConcurrentClients
+                    }, remoteIp: (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString());
+                    client.Dispose();
+                    continue;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleClientAsync(client, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        connectionSlots.Release();
+                    }
+                }, CancellationToken.None);
             }
         }
         finally
@@ -112,7 +146,7 @@ public sealed class RtspServer
         var remoteIp = remoteEndPoint?.Address.ToString();
         using (client)
         using (var stream = client.GetStream())
-        using (var session = new RtspSessionState(sessionLocalAddress, audioSink))
+        using (var session = new RtspSessionState(sessionLocalAddress, audioSink, pipelineMetricsSink))
         {
             logger.Log("information", LogStages.Session, "client_connected", new Dictionary<string, object?>
             {
@@ -467,12 +501,14 @@ public sealed class RtspServer
         string? configurationWarning = null;
 
         var aesIvValue = sdp.GetAttribute("aesiv");
+        var rsaAesKeyValue = sdp.GetAttribute("rsaaeskey");
+        var encryptionEnabled = !string.IsNullOrWhiteSpace(aesIvValue)
+            || !string.IsNullOrWhiteSpace(rsaAesKeyValue);
         if (!string.IsNullOrWhiteSpace(aesIvValue))
         {
             aesIv = RaopBase64.Decode(aesIvValue);
         }
 
-        var rsaAesKeyValue = sdp.GetAttribute("rsaaeskey");
         if (!string.IsNullOrWhiteSpace(rsaAesKeyValue))
         {
             var encryptedAesKey = RaopBase64.Decode(rsaAesKeyValue);
@@ -502,12 +538,12 @@ public sealed class RtspServer
                 }
             }
         }
-        else
+        else if (encryptionEnabled)
         {
             configurationWarning = "missing_rsaaeskey";
         }
 
-        var audioStream = new RaopAudioStreamContext(audioFormat, aesKey, aesIv);
+        var audioStream = new RaopAudioStreamContext(audioFormat, aesKey, aesIv, encryptionEnabled);
         logger.Log("information", LogStages.Rtsp, "raop_audio_stream_configured", new Dictionary<string, object?>
         {
             ["payloadType"] = audioFormat.PayloadType,
@@ -518,6 +554,7 @@ public sealed class RtspServer
             ["aesIvBytes"] = audioStream.AesIvBytes,
             ["rsaEncryptedAesKeyBytes"] = encryptedAesKeyBytes,
             ["aesKeyBytes"] = audioStream.AesKeyBytes,
+            ["encryptionEnabled"] = audioStream.EncryptionEnabled,
             ["decryptReady"] = audioStream.CanDecrypt,
             ["decryptUnavailableReason"] = audioStream.DecryptUnavailableReason,
             ["configurationWarning"] = configurationWarning
