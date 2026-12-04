@@ -8,6 +8,7 @@ using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Network;
 using WinAirReceiver.Sender;
+using WinAirReceiver.Windows.FileExchange;
 using WinAirReceiver.Windows.FileReceive;
 using WinAirReceiver.Playback;
 
@@ -20,6 +21,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private readonly SynchronizationContext uiContext;
     private readonly WindowsReceiverSettingsStore settingsStore;
+    private readonly FileExchangeCoordinator fileExchangeCoordinator;
     private readonly ReceiverHost receiverHost;
     private readonly NetworkChangeRecoveryService networkChangeRecovery;
     private readonly NotificationRegistrationService notificationRegistration;
@@ -31,33 +33,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly MqttEventBridge mqttEventBridge;
     private readonly NotifyIcon notifyIcon;
     private readonly ToolStripMenuItem statusItem;
-    private readonly ToolStripMenuItem nowPlayingItem;
-    private readonly ToolStripMenuItem startItem;
-    private readonly ToolStripMenuItem stopItem;
-    private readonly ToolStripMenuItem remoteControlItem;
-    private readonly ToolStripMenuItem remotePlayPauseItem;
-    private readonly ToolStripMenuItem remotePreviousItem;
-    private readonly ToolStripMenuItem remoteNextItem;
-    private readonly ToolStripMenuItem castSystemAudioItem;
-    private readonly ToolStripMenuItem stopCastingItem;
-    private readonly ToolStripMenuItem receiverNameItem;
-    private readonly ToolStripMenuItem airPlayPasswordItem;
-    private readonly ToolStripMenuItem clearAirPlayPasswordItem;
-    private readonly ToolStripMenuItem audioOutputDeviceItem;
+    private readonly ToolStripMenuItem openMainItem;
+    private readonly ToolStripMenuItem fileExchangeOpenItem;
+    private readonly ToolStripMenuItem toggleReceiverItem;
     private readonly ToolStripMenuItem diagnosticsItem;
-    private readonly ToolStripMenuItem openDataFolderItem;
-    private readonly ToolStripMenuItem openLogFileItem;
-    private readonly ToolStripMenuItem selectRaopKeyItem;
-    private readonly ToolStripMenuItem localWebServiceItem;
-    private readonly ToolStripMenuItem fileUploadItem;
-    private readonly ToolStripMenuItem statusPageItem;
-    private readonly ToolStripMenuItem enableNotificationsItem;
-    private readonly ToolStripMenuItem receiveFolderItem;
-    private readonly ToolStripMenuItem mqttSettingsItem;
+    private readonly ToolStripMenuItem castSystemAudioItem;
+    private readonly ToolStripMenuItem exitItem;
     private readonly Func<string?> crashDiagnosticsExporter;
     private WindowsReceiverSettings settings;
     private DiagnosticsForm? diagnosticsForm;
-    private NowPlayingForm? nowPlayingForm;
+    private MainForm? mainForm;
     private Icon? renderedTrayIcon;
     private ReceiverUiVisualState? renderedTrayIconState;
     private int nowPlayingRefreshPending;
@@ -80,9 +65,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         settings = hasCommandLineConfigDirectory
             ? settingsStore.Save(loadResult.Settings with { ConfigDirectory = configDirectory! })
             : loadResult.Settings;
+        UiStrings.ApplyPreference(settings.UiLanguage);
 
-        receiverHost = new ReceiverHost();
+        fileExchangeCoordinator = new FileExchangeCoordinator(uiContext);
+        fileExchangeCoordinator.MessageReceived += FileExchangeMessageReceived;
+        receiverHost = new ReceiverHost(fileExchangeCoordinator);
         receiverHost.StateChanged += ReceiverHostStateChanged;
+        receiverHost.FileReceived += ReceiverHostFileReceived;
         receiverHost.NowPlayingChanged += ReceiverHostNowPlayingChanged;
         receiverHost.RemoteControlChanged += ReceiverHostRemoteControlChanged;
         senderCoordinator = new SenderCoordinator();
@@ -130,69 +119,26 @@ internal sealed class TrayApplicationContext : ApplicationContext
         networkChangeRecovery.RecoveryRequested += NetworkChangeRecoveryRequested;
 
         statusItem = new ToolStripMenuItem { Enabled = false };
-        nowPlayingItem = new ToolStripMenuItem("Now Playing...", null, (_, _) => ToggleNowPlayingWindow());
-        startItem = new ToolStripMenuItem("Start receiver", null, async (_, _) => await StartReceiverAsync().ConfigureAwait(true));
-        stopItem = new ToolStripMenuItem("Stop receiver", null, async (_, _) => await StopReceiverAsync().ConfigureAwait(true));
-        remoteControlItem = new ToolStripMenuItem("Remote control");
-        remotePlayPauseItem = new ToolStripMenuItem("Play/Pause", null, async (_, _) => await SendRemoteCommandAsync(DacpRemoteCommand.PlayPause).ConfigureAwait(true));
-        remotePreviousItem = new ToolStripMenuItem("Previous", null, async (_, _) => await SendRemoteCommandAsync(DacpRemoteCommand.Previous).ConfigureAwait(true));
-        remoteNextItem = new ToolStripMenuItem("Next", null, async (_, _) => await SendRemoteCommandAsync(DacpRemoteCommand.Next).ConfigureAwait(true));
-        remoteControlItem.DropDownItems.Add(remotePlayPauseItem);
-        remoteControlItem.DropDownItems.Add(remotePreviousItem);
-        remoteControlItem.DropDownItems.Add(remoteNextItem);
-        castSystemAudioItem = new ToolStripMenuItem("Cast system audio to (experimental)");
-        castSystemAudioItem.DropDownOpening += async (_, _) => await RefreshSenderTargetsAsync().ConfigureAwait(true);
-        stopCastingItem = new ToolStripMenuItem("Stop casting", null, async (_, _) => await StopCastingAsync().ConfigureAwait(true));
-        receiverNameItem = new ToolStripMenuItem("Receiver name...", null, async (_, _) => await SetReceiverNameAsync().ConfigureAwait(true));
-        airPlayPasswordItem = new ToolStripMenuItem("Set AirPlay password...", null, async (_, _) => await SetAirPlayPasswordAsync().ConfigureAwait(true));
-        clearAirPlayPasswordItem = new ToolStripMenuItem("Clear AirPlay password", null, async (_, _) => await ClearAirPlayPasswordAsync().ConfigureAwait(true));
-        audioOutputDeviceItem = new ToolStripMenuItem("Output device");
-        audioOutputDeviceItem.DropDownOpening += (_, _) => RefreshAudioOutputDeviceMenu();
-        diagnosticsItem = new ToolStripMenuItem("Diagnostics...", null, (_, _) => ShowDiagnostics());
-        openDataFolderItem = new ToolStripMenuItem("Open data folder", null, (_, _) => OpenPath(settings.ConfigDirectory));
-        openLogFileItem = new ToolStripMenuItem("Open current log", null, (_, _) => OpenCurrentLog());
-        selectRaopKeyItem = new ToolStripMenuItem("Select RAOP key file...", null, async (_, _) => await SelectRaopKeyFileAsync().ConfigureAwait(true));
-        localWebServiceItem = new ToolStripMenuItem("Enable local web service", null, async (_, _) => await ToggleLocalWebServiceAsync().ConfigureAwait(true));
-        fileUploadItem = new ToolStripMenuItem("Enable file upload", null, async (_, _) => await ToggleFileUploadAsync().ConfigureAwait(true));
-        statusPageItem = new ToolStripMenuItem("Enable status page", null, async (_, _) => await ToggleStatusPageAsync().ConfigureAwait(true));
-        enableNotificationsItem = new ToolStripMenuItem("Enable notifications", null, (_, _) => EnableNotifications());
-        receiveFolderItem = new ToolStripMenuItem("Receive folder...", null, async (_, _) => await ChangeReceiveFolderAsync().ConfigureAwait(true));
-        mqttSettingsItem = new ToolStripMenuItem("MQTT events...", null, async (_, _) => await ConfigureMqttByUserAsync().ConfigureAwait(true));
-
-        var changeDataFolderItem = new ToolStripMenuItem("Change data folder...", null, async (_, _) => await ChangeDataFolderAsync().ConfigureAwait(true));
-        var resetSettingsItem = new ToolStripMenuItem("Reset settings...", null, async (_, _) => await ResetSettingsAsync().ConfigureAwait(true));
-        var exitItem = new ToolStripMenuItem("Exit", null, async (_, _) => await ExitAsync().ConfigureAwait(true));
+        openMainItem = new ToolStripMenuItem(UiStrings.T("打开主面板", "Open WinAirReceiver"), null, (_, _) => ShowMainForm(MainTab.Exchange))
+        {
+            Font = new Font(SystemFonts.MenuFont ?? System.Windows.Forms.Control.DefaultFont, FontStyle.Bold)
+        };
+        fileExchangeOpenItem = new ToolStripMenuItem(UiStrings.T("文件与文本互传...", "File & Text Exchange..."), null, (_, _) => ShowMainForm(MainTab.Exchange));
+        toggleReceiverItem = new ToolStripMenuItem(UiStrings.T("停止接收服务", "Stop Receiver"), null, async (_, _) => await ToggleReceiverAsync().ConfigureAwait(true));
+        diagnosticsItem = new ToolStripMenuItem(UiStrings.T("排障与诊断...", "Diagnostics..."), null, (_, _) => ShowDiagnostics());
+        castSystemAudioItem = new ToolStripMenuItem();
+        exitItem = new ToolStripMenuItem(UiStrings.T("退出", "Exit"), null, async (_, _) => await ExitAsync().ConfigureAwait(true));
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add(statusItem);
-        menu.Items.Add(nowPlayingItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(startItem);
-        menu.Items.Add(stopItem);
-        menu.Items.Add(remoteControlItem);
-        menu.Items.Add(castSystemAudioItem);
-        menu.Items.Add(stopCastingItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(receiverNameItem);
-        menu.Items.Add(airPlayPasswordItem);
-        menu.Items.Add(clearAirPlayPasswordItem);
-        menu.Items.Add(audioOutputDeviceItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(localWebServiceItem);
-        menu.Items.Add(fileUploadItem);
-        menu.Items.Add(statusPageItem);
-        menu.Items.Add(enableNotificationsItem);
-        menu.Items.Add(receiveFolderItem);
-        menu.Items.Add(mqttSettingsItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(diagnosticsItem);
-        menu.Items.Add(openDataFolderItem);
-        menu.Items.Add(openLogFileItem);
-        menu.Items.Add(changeDataFolderItem);
-        menu.Items.Add(selectRaopKeyItem);
-        menu.Items.Add(resetSettingsItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(exitItem);
+        menu.Items.AddRange([
+            statusItem,
+            openMainItem,
+            fileExchangeOpenItem,
+            new ToolStripSeparator(),
+            toggleReceiverItem,
+            diagnosticsItem,
+            new ToolStripSeparator(),
+            exitItem]);
 
         notifyIcon = new NotifyIcon
         {
@@ -201,7 +147,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Text = "WinAirReceiver",
             Visible = true
         };
-        notifyIcon.DoubleClick += (_, _) => ToggleNowPlayingWindow();
+        notifyIcon.DoubleClick += (_, _) =>
+        {
+            var hasTrack = !string.IsNullOrWhiteSpace(receiverHost.NowPlaying.Title);
+            ShowMainForm(hasTrack ? MainTab.NowPlaying : MainTab.Exchange);
+        };
 
         UpdateMenu();
 
@@ -217,6 +167,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 string.Join(Environment.NewLine, settings.ValidationWarnings));
         }
 
+        ShowMainForm(MainTab.Exchange);
+
         _ = ConfigureMqttAtStartupAsync();
 
         if (settings.StartReceiverOnLaunch)
@@ -229,6 +181,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         if (disposing)
         {
+            exiting = true;
+            fileExchangeCoordinator.MessageReceived -= FileExchangeMessageReceived;
+            receiverHost.FileReceived -= ReceiverHostFileReceived;
             notifyIcon.Visible = false;
             networkChangeRecovery.Dispose();
             systemMediaCoordinator.Dispose();
@@ -236,11 +191,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
             senderCoordinator.StatusChanged -= SenderCoordinatorStatusChanged;
             notifyIcon.Dispose();
             renderedTrayIcon?.Dispose();
-            nowPlayingForm?.CloseForExit();
-            nowPlayingForm?.Dispose();
+            var main = mainForm;
+            mainForm = null;
+            main?.CloseForExit();
+            main?.Dispose();
             diagnosticsForm?.Dispose();
             senderCoordinator.DisposeAsync().AsTask().GetAwaiter().GetResult();
             mqttEventBridge.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            fileExchangeCoordinator.Stop();
+            fileExchangeCoordinator.Dispose();
             receiverHost.Dispose();
             FatalErrorReporter.SetDiagnosticsExporter(null);
         }
@@ -278,6 +237,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         receiverStartRequested = false;
         await receiverHost.StopAsync().ConfigureAwait(true);
+    }
+
+    private async Task ToggleReceiverAsync()
+    {
+        if (receiverHost.State is ReceiverHostState.Running or ReceiverHostState.Starting)
+        {
+            await StopReceiverAsync().ConfigureAwait(true);
+        }
+        else
+        {
+            await StartReceiverAsync().ConfigureAwait(true);
+        }
     }
 
     private async Task SendRemoteCommandAsync(DacpRemoteCommand command)
@@ -494,6 +465,96 @@ internal sealed class TrayApplicationContext : ApplicationContext
         UpdateMenu();
     }
 
+    private async Task SaveReceiverNameAsync(string rawName)
+    {
+        var receiverName = string.IsNullOrWhiteSpace(rawName)
+            ? ReceiverDefaults.DefaultReceiverName
+            : rawName.Trim();
+        if (string.Equals(settings.ReceiverName, receiverName, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        settings = settings with { ReceiverName = receiverName };
+        settingsStore.Save(settings);
+        await ConfigureMqttAsync(showErrors: false).ConfigureAwait(true);
+        await RestartReceiverIfNeededAsync().ConfigureAwait(true);
+        UpdateMenu();
+    }
+
+    private async Task SetAirPlayPasswordValueAsync(string rawPassword)
+    {
+        var password = rawPassword.Trim();
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            ShowError(UiStrings.T("未修改密码", "AirPlay password not changed."), UiStrings.T("请输入非空密码，或点击“清除”。", "Enter a non-empty password, or click Clear."));
+            return;
+        }
+
+        if (string.Equals(settings.AirPlayPassword, password, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        settings = settings with { AirPlayPassword = password };
+        settingsStore.Save(settings);
+        await RestartReceiverIfNeededAsync().ConfigureAwait(true);
+        UpdateMenu();
+    }
+
+    private async Task SetStartOnLaunchAsync(bool enabled)
+    {
+        if (settings.StartReceiverOnLaunch == enabled)
+        {
+            return;
+        }
+
+        settings = settings with { StartReceiverOnLaunch = enabled };
+        settingsStore.Save(settings);
+        UpdateMenu();
+        await Task.CompletedTask.ConfigureAwait(true);
+    }
+
+    private async Task SetUiLanguageAsync(string language)
+    {
+        var updated = settingsStore.Save(settings with { UiLanguage = language });
+        settings = updated;
+        UiStrings.ApplyPreference(settings.UiLanguage);
+        UpdateMenu();
+        await Task.CompletedTask.ConfigureAwait(true);
+    }
+
+    private async Task SetPersistentUploadAsync(bool enabled)
+    {
+        var updated = enabled && !settings.LocalWebServiceEnabled
+            ? settings with { LocalWebServiceEnabled = true, FileUploadEnabled = true }
+            : settings with { FileUploadEnabled = enabled };
+        if (updated == settings)
+        {
+            return;
+        }
+
+        settings = settingsStore.Save(updated);
+        await RestartReceiverIfNeededAsync().ConfigureAwait(true);
+        UpdateMenu();
+        ShowCloudSyncWarningIfNeeded();
+    }
+
+    private async Task SetStatusPageAsync(bool enabled)
+    {
+        var updated = enabled && !settings.LocalWebServiceEnabled
+            ? settings with { LocalWebServiceEnabled = true, StatusPageEnabled = true }
+            : settings with { StatusPageEnabled = enabled };
+        if (updated == settings)
+        {
+            return;
+        }
+
+        settings = settingsStore.Save(updated);
+        await RestartReceiverIfNeededAsync().ConfigureAwait(true);
+        UpdateMenu();
+    }
+
     private async Task ClearAirPlayPasswordAsync()
     {
         if (string.IsNullOrWhiteSpace(settings.AirPlayPassword))
@@ -641,8 +702,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         var restartAfterReset = receiverHost.State == ReceiverHostState.Running;
+        fileExchangeCoordinator.Stop();
         await receiverHost.StopAsync().ConfigureAwait(true);
         settings = settingsStore.Reset(settings.ConfigDirectory);
+        UiStrings.ApplyPreference(settings.UiLanguage);
         await ConfigureMqttAsync(showErrors: false).ConfigureAwait(true);
         diagnosticsForm?.RefreshSnapshot();
         if (restartAfterReset)
@@ -651,67 +714,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         UpdateMenu();
-    }
-
-    private void RefreshAudioOutputDeviceMenu()
-    {
-        audioOutputDeviceItem.DropDownItems.Clear();
-
-        var followDefaultItem = new ToolStripMenuItem("Follow Windows default output device")
-        {
-            Checked = settings.FollowDefaultAudioOutputDevice
-        };
-        followDefaultItem.Click += async (_, _) => await SetAudioOutputDeviceAsync(outputDeviceId: null, followDefault: true).ConfigureAwait(true);
-        audioOutputDeviceItem.DropDownItems.Add(followDefaultItem);
-        audioOutputDeviceItem.DropDownItems.Add(new ToolStripSeparator());
-
-        IReadOnlyList<WasapiAudioDeviceInfo> devices;
-        try
-        {
-            devices = WasapiAudioDeviceEnumerator.GetActiveRenderDevices();
-        }
-        catch (Exception ex) when (ex is InvalidOperationException
-            or InvalidCastException
-            or System.Runtime.InteropServices.COMException
-            or System.ComponentModel.Win32Exception
-            or UnauthorizedAccessException)
-        {
-            audioOutputDeviceItem.DropDownItems.Add(new ToolStripMenuItem($"Could not list devices: {ex.Message}") { Enabled = false });
-            return;
-        }
-
-        if (devices.Count == 0)
-        {
-            audioOutputDeviceItem.DropDownItems.Add(new ToolStripMenuItem("No active output devices") { Enabled = false });
-            return;
-        }
-
-        var selectedDeviceVisible = false;
-        foreach (var device in devices)
-        {
-            var item = new ToolStripMenuItem(device.IsDefault ? $"{device.Name} (default)" : device.Name)
-            {
-                Checked = !settings.FollowDefaultAudioOutputDevice
-                    && string.Equals(settings.AudioOutputDeviceId, device.Id, StringComparison.Ordinal)
-            };
-            if (item.Checked)
-            {
-                selectedDeviceVisible = true;
-            }
-
-            item.Click += async (_, _) => await SetAudioOutputDeviceAsync(device.Id, followDefault: false).ConfigureAwait(true);
-            audioOutputDeviceItem.DropDownItems.Add(item);
-        }
-
-        if (!settings.FollowDefaultAudioOutputDevice && !selectedDeviceVisible)
-        {
-            audioOutputDeviceItem.DropDownItems.Add(new ToolStripSeparator());
-            audioOutputDeviceItem.DropDownItems.Add(new ToolStripMenuItem("Selected device is not currently active")
-            {
-                Checked = true,
-                Enabled = false
-            });
-        }
     }
 
     private async Task SetAudioOutputDeviceAsync(string? outputDeviceId, bool followDefault)
@@ -745,35 +747,87 @@ internal sealed class TrayApplicationContext : ApplicationContext
         diagnosticsForm.Activate();
     }
 
-    private void ToggleNowPlayingWindow()
+    private void ShowMainForm(MainTab tab)
     {
-        if (nowPlayingForm is { Visible: true })
+        if (mainForm is null || mainForm.IsDisposed)
         {
-            nowPlayingForm.Hide();
-            return;
+            mainForm = new MainForm(
+                fileExchangeCoordinator,
+                receiverHost,
+                senderCoordinator,
+                senderTargetBrowser,
+                () => settings,
+                () => notificationRegistration.State,
+                EnsureFileExchangeRuntimeAsync,
+                ToggleReceiverAsync,
+                SendRemoteCommandAsync,
+                SaveReceiverNameAsync,
+                SetAirPlayPasswordValueAsync,
+                ClearAirPlayPasswordAsync,
+                SetAudioOutputDeviceAsync,
+                SetStartOnLaunchAsync,
+                SetUiLanguageAsync,
+                SetPersistentUploadAsync,
+                SetStatusPageAsync,
+                ChangeReceiveFolderAsync,
+                () => OpenPath(settings.ReceiveFolder),
+                () => OpenPath(settings.ConfigDirectory),
+                EnableNotifications,
+                ConfigureMqttByUserAsync,
+                SelectRaopKeyFileAsync,
+                ResetSettingsAsync,
+                ShowDiagnostics,
+                StartCastingAsync,
+                StopCastingAsync);
+            mainForm.FormClosed += (_, _) => mainForm = null;
         }
 
-        ShowNowPlayingWindow();
+        mainForm.ShowTab(tab);
     }
 
-    private void ShowNowPlayingWindow()
+    private async Task<bool> EnsureFileExchangeRuntimeAsync()
     {
-        if (nowPlayingForm is null || nowPlayingForm.IsDisposed)
+        receiverStartRequested = true;
+        var hadLocalWebService = settings.LocalWebServiceEnabled;
+        if (!hadLocalWebService)
         {
-            nowPlayingForm = new NowPlayingForm(SendRemoteCommandAsync);
-            nowPlayingForm.FormClosed += (_, _) => nowPlayingForm = null;
+            settings = settingsStore.Save(EnableLocalWebForFileExchange(settings));
         }
 
-        RefreshNowPlayingWindow();
-        nowPlayingForm.Show();
-        nowPlayingForm.Activate();
+        if (receiverHost.State == ReceiverHostState.Running && !hadLocalWebService)
+        {
+            await receiverHost.StopAsync().ConfigureAwait(true);
+        }
+
+        if (receiverHost.State is ReceiverHostState.Stopped or ReceiverHostState.Faulted)
+        {
+            await receiverHost.StartAsync(settings.ToReceiverOptions()).ConfigureAwait(true);
+        }
+
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (receiverHost.State is ReceiverHostState.Running or ReceiverHostState.Faulted or ReceiverHostState.Stopped)
+            {
+                break;
+            }
+
+            await Task.Delay(50).ConfigureAwait(true);
+        }
+
+        UpdateMenu();
+        return receiverHost.State == ReceiverHostState.Running;
+    }
+
+    internal static WindowsReceiverSettings EnableLocalWebForFileExchange(WindowsReceiverSettings value)
+    {
+        return value.LocalWebServiceEnabled
+            ? value
+            : value with { LocalWebServiceEnabled = true };
     }
 
     private void RefreshNowPlayingWindow()
     {
-        nowPlayingForm?.RefreshState(
-            receiverHost.NowPlaying,
-            receiverHost.State == ReceiverHostState.Running && receiverHost.RemoteControlStatus.HasSession);
+        mainForm?.RefreshNowPlayingState();
     }
 
     private string? ExportCrashDiagnostics()
@@ -1057,10 +1111,52 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         exiting = true;
         receiverStartRequested = false;
+        fileExchangeCoordinator.Stop();
         await senderCoordinator.StopAsync().ConfigureAwait(true);
         await receiverHost.StopAsync().ConfigureAwait(true);
         notifyIcon.Visible = false;
         ExitThread();
+    }
+
+    private void ReceiverHostFileReceived(object? sender, EventArgs e)
+    {
+        var receipt = receiverHost.LastReceivedFile;
+        uiContext.Post(_ =>
+        {
+            if (!exiting && receipt is not null)
+            {
+                notifyIcon.ShowBalloonTip(
+                    3000,
+                    UiStrings.T("已收到文件", "File received"),
+                    UiStrings.T(
+                        $"{receipt.DisplayName}\n点击托盘图标可打开接收目录。",
+                        $"{receipt.DisplayName}\nOpen WinAirReceiver to view your receive folder."),
+                    ToolTipIcon.Info);
+            }
+        }, null);
+    }
+
+    private void FileExchangeMessageReceived(object? sender, WinAirReceiver.Http.SharedMessageSnapshot message)
+    {
+        uiContext.Post(_ =>
+        {
+            if (exiting)
+            {
+                return;
+            }
+
+            if (mainForm is null || !mainForm.Visible)
+            {
+                var preview = message.Text.Length > 60 ? message.Text[..60] + "..." : message.Text;
+                notifyIcon.ShowBalloonTip(
+                    3000,
+                    UiStrings.T("收到手机文本", "Text received"),
+                    preview,
+                    ToolTipIcon.Info);
+            }
+
+            mainForm?.RefreshState();
+        }, null);
     }
 
     private void ReceiverHostStateChanged(object? sender, EventArgs e)
@@ -1068,6 +1164,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         uiContext.Post(_ =>
         {
             UpdateMenu();
+            mainForm?.RefreshState();
             diagnosticsForm?.RefreshSnapshot();
             RefreshNowPlayingWindow();
             mqttEventBridge.PublishState(receiverHost.State, receiverHost.RemoteControlStatus);
@@ -1117,58 +1214,29 @@ internal sealed class TrayApplicationContext : ApplicationContext
             nowPlaying,
             receiverHost.LocalAddress,
             receiverHost.LastError);
-        statusItem.Text = ui.StatusText;
-        nowPlayingItem.Text = ui.NowPlayingText;
-        nowPlayingItem.Enabled = true;
-        startItem.Enabled = hostState is ReceiverHostState.Stopped or ReceiverHostState.Faulted;
-        stopItem.Enabled = hostState is ReceiverHostState.Starting or ReceiverHostState.Running;
-        remoteControlItem.Text = remoteControlStatus.HasSession
-            ? "Remote control: available"
-            : "Remote control: waiting";
-        remoteControlItem.Enabled = hostState == ReceiverHostState.Running && remoteControlStatus.HasSession;
-        remotePlayPauseItem.Enabled = remoteControlItem.Enabled;
-        remotePreviousItem.Enabled = remoteControlItem.Enabled;
-        remoteNextItem.Enabled = remoteControlItem.Enabled;
-        var senderStatus = senderCoordinator.Status;
-        castSystemAudioItem.Text = senderStatus.State switch
+        statusItem.Text = hostState switch
         {
-            SenderCoordinatorState.Connecting => $"Connecting to {senderStatus.TargetName}...",
-            SenderCoordinatorState.Streaming => $"Casting system audio: {senderStatus.TargetName}",
-            SenderCoordinatorState.Faulted => "Casting stopped (error)",
-            _ => "Cast system audio to (experimental)"
+            ReceiverHostState.Running => string.IsNullOrWhiteSpace(nowPlaying.Title)
+                ? UiStrings.T($"运行中 · {settings.ReceiverName}", $"Running · {settings.ReceiverName}")
+                : UiStrings.T($"正在播放 · {nowPlaying.Title}", $"Playing · {nowPlaying.Title}"),
+            ReceiverHostState.Starting => UiStrings.T("正在启动...", "Starting..."),
+            ReceiverHostState.Stopping => UiStrings.T("正在停止...", "Stopping..."),
+            ReceiverHostState.Faulted => UiStrings.T("服务异常", "Faulted"),
+            _ => UiStrings.T("已停止", "Stopped")
         };
-        castSystemAudioItem.Enabled = senderStatus.State != SenderCoordinatorState.Connecting;
-        stopCastingItem.Enabled = senderStatus.State != SenderCoordinatorState.Stopped;
-        receiverNameItem.Text = $"Receiver name: {settings.ReceiverName}";
-        airPlayPasswordItem.Text = string.IsNullOrWhiteSpace(settings.AirPlayPassword)
-            ? "Set AirPlay password..."
-            : "Change AirPlay password...";
-        clearAirPlayPasswordItem.Enabled = !string.IsNullOrWhiteSpace(settings.AirPlayPassword);
-        audioOutputDeviceItem.Text = settings.FollowDefaultAudioOutputDevice
-            ? "Output device: Windows default"
-            : "Output device: selected";
-        diagnosticsItem.Enabled = true;
-        openDataFolderItem.Text = $"Open data folder: {settings.ConfigDirectory}";
-        openLogFileItem.Enabled = !string.IsNullOrWhiteSpace(receiverHost.LogPath);
-        selectRaopKeyItem.Text = string.IsNullOrWhiteSpace(settings.RaopKeyFile)
-            ? "Select RAOP key file..."
-            : "Change RAOP key file...";
-        localWebServiceItem.Checked = settings.LocalWebServiceEnabled;
-        fileUploadItem.Checked = settings.FileUploadEnabled;
-        statusPageItem.Checked = settings.StatusPageEnabled;
-        fileUploadItem.Enabled = settings.LocalWebServiceEnabled;
-        statusPageItem.Enabled = settings.LocalWebServiceEnabled;
-        var notificationState = notificationRegistration.State;
-        enableNotificationsItem.Text = notificationState.NotificationsAvailable
-            ? "Notifications: enabled"
-            : "Enable notifications";
-        enableNotificationsItem.Enabled = !notificationState.NotificationsAvailable;
-        receiveFolderItem.Text = $"Receive folder: {settings.ReceiveFolder}";
-        mqttSettingsItem.Text = settings.MqttEnabled ? "MQTT events: enabled..." : "MQTT events...";
+        openMainItem.Text = UiStrings.T("打开主面板", "Open WinAirReceiver");
+        fileExchangeOpenItem.Text = UiStrings.T("文件与文本互传...", "File & Text Exchange...");
+        diagnosticsItem.Text = UiStrings.T("排障与诊断...", "Diagnostics...");
+        exitItem.Text = UiStrings.T("退出", "Exit");
+        toggleReceiverItem.Text = hostState is ReceiverHostState.Running or ReceiverHostState.Starting
+            ? UiStrings.T("停止接收服务", "Stop Receiver")
+            : UiStrings.T("启动接收服务", "Start Receiver");
+        toggleReceiverItem.Enabled = hostState is not (ReceiverHostState.Starting or ReceiverHostState.Stopping);
         notifyIcon.Text = ui.NotifyText;
         UpdateTrayIcon(ui.VisualState);
         systemMediaCoordinator.Refresh(hostState, nowPlaying);
         toastNotificationCoordinator.Refresh(hostState, remoteControlStatus, receiverHost.LastError, DateTimeOffset.Now);
+        mainForm?.RefreshState();
     }
 
     private void EnableNotifications()

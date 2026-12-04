@@ -5,6 +5,8 @@ using WinAirReceiver.Http;
 
 namespace WinAirReceiver.Windows.FileReceive;
 
+internal sealed record ReceivedFileInfo(string DisplayName, long Length, DateTimeOffset ReceivedAt);
+
 internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUploadHandler
 {
     public const long DefaultFreeSpaceMarginBytes = 1024L * 1024 * 1024;
@@ -17,6 +19,7 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
     private readonly int maxConcurrentUploads;
     private readonly long freeSpaceMarginBytes;
     private readonly Func<string, long> availableFreeBytesProvider;
+    private readonly Action<ReceivedFileInfo>? onFileReceived;
     private long reservedBytes;
     private int activeUploads;
 
@@ -25,7 +28,8 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
         IStructuredLogger logger,
         int maxConcurrentUploads = DefaultMaxConcurrentUploads,
         long freeSpaceMarginBytes = DefaultFreeSpaceMarginBytes,
-        Func<string, long>? availableFreeBytesProvider = null)
+        Func<string, long>? availableFreeBytesProvider = null,
+        Action<ReceivedFileInfo>? onFileReceived = null)
     {
         if (maxConcurrentUploads <= 0 || maxConcurrentUploads > MaxConcurrentUploadsCeiling)
         {
@@ -37,6 +41,7 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
         this.maxConcurrentUploads = maxConcurrentUploads;
         this.freeSpaceMarginBytes = freeSpaceMarginBytes;
         this.availableFreeBytesProvider = availableFreeBytesProvider ?? GetAvailableFreeBytes;
+        this.onFileReceived = onFileReceived;
 
         Directory.CreateDirectory(this.receiveRoot);
         PrepareIncomingDirectory(this.receiveRoot);
@@ -74,6 +79,7 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
                 ["storedFileNameLength"] = storedAs.Length,
                 ["declaredLength"] = request.DeclaredLength
             }, remoteIp: request.RemoteIp);
+            NotifyFileReceived(storedAs, bytesWritten);
             return UploadOutcome.Stored(storedAs, bytesWritten);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
@@ -83,12 +89,12 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
                 ["exceptionType"] = ex.GetType().FullName,
                 ["declaredLength"] = request.DeclaredLength
             }, remoteIp: request.RemoteIp);
-            TryDeleteTempFile(tempPath);
             return UploadOutcome.Rejected(UploadRejectCode.StorageUnavailable, "The receiver could not store the uploaded file.");
         }
         finally
         {
             Release(request.DeclaredLength);
+            TryDeleteTempFile(tempPath);
         }
     }
 
@@ -136,6 +142,7 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
                 ["declaredLength"] = request.DeclaredLength,
                 ["additionalFilePartIgnored"] = parsed.AdditionalFilePartEncountered
             }, remoteIp: request.RemoteIp);
+            NotifyFileReceived(storedAs, parsed.File.BytesWritten);
             return UploadOutcome.Stored(storedAs, parsed.File.BytesWritten) with
             {
                 AdditionalFilePartsIgnored = parsed.AdditionalFilePartEncountered
@@ -143,7 +150,6 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
         }
         catch (MultipartFormParseException)
         {
-            TryDeleteTempFile(tempPath);
             return UploadOutcome.Rejected(UploadRejectCode.BadRequest, "Malformed multipart upload.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
@@ -153,12 +159,28 @@ internal sealed class ReceiveFolderUploadHandler : IUploadHandler, IMultipartUpl
                 ["exceptionType"] = ex.GetType().FullName,
                 ["declaredLength"] = request.DeclaredLength
             }, remoteIp: request.RemoteIp);
-            TryDeleteTempFile(tempPath);
             return UploadOutcome.Rejected(UploadRejectCode.StorageUnavailable, "The receiver could not store the uploaded file.");
         }
         finally
         {
             Release(request.DeclaredLength);
+            TryDeleteTempFile(tempPath);
+        }
+    }
+
+    private void NotifyFileReceived(string displayName, long length)
+    {
+        try
+        {
+            onFileReceived?.Invoke(new ReceivedFileInfo(displayName, length, DateTimeOffset.UtcNow));
+        }
+        catch (Exception ex)
+        {
+            // A UI notification must not turn an already stored upload into a reported failure.
+            logger.Log("warning", LogStages.FileReceive, "upload_notification_failed", new Dictionary<string, object?>
+            {
+                ["exceptionType"] = ex.GetType().FullName
+            });
         }
     }
 

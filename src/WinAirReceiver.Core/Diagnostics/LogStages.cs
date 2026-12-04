@@ -9,6 +9,7 @@ public static class LogStages
     public const string Rtsp = "rtsp";
     public const string Http = "http";
     public const string FileReceive = "file_receive";
+    public const string FileExchange = "file_exchange";
     public const string Rtp = "rtp";
     public const string Crypto = "crypto";
     public const string Alac = "alac";

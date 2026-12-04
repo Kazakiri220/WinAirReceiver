@@ -5,11 +5,31 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using WinAirReceiver.Mdns;
+using WinAirReceiver.Sender;
 
 namespace WinAirReceiver.Core.Tests;
 
 public static class MdnsSmokeTests
 {
+    public static bool SenderBrowserParsesRaopTargetFromPublisherResponse()
+    {
+        var profile = MdnsServiceProfile.Create(
+            "001122334455",
+            "Living Room",
+            IPAddress.Parse("192.168.10.20"),
+            5000,
+            requiresPassword: false);
+        var publisher = new MdnsPublisher(profile, new TestStructuredLogger());
+        var targets = RaopSenderTargetBrowser.ParseResponsesForTest(publisher.BuildResponseForTest());
+
+        return targets.Count == 1
+            && targets[0].DisplayName == "living room"
+            && targets[0].Address.Equals(IPAddress.Parse("192.168.10.20"))
+            && targets[0].RtspPort == 5000
+            && targets[0].Txt.TryGetValue("tp", out var transport)
+            && transport == "UDP";
+    }
+
     public static bool ResponseContainsRaopRecords()
     {
         var profile = MdnsServiceProfile.Create(
@@ -64,6 +84,31 @@ public static class MdnsSmokeTests
             && !publisher.ShouldRespondForTest(new DnsQuestion("unrelated.local.", 28, 1));
     }
 
+    public static bool RoutesMatchingQuResponsesToTheQueryEndpoint()
+    {
+        var profile = MdnsServiceProfile.Create(
+            "AABBCCDDEEFF",
+            "Windows AirPlay",
+            IPAddress.Parse("192.168.50.194"),
+            5000);
+        var publisher = new MdnsPublisher(profile, new TestStructuredLogger());
+        var queryEndpoint = new IPEndPoint(IPAddress.Parse("192.168.50.25"), 49152);
+        var unicast = publisher.ResponseEndpointForTest(
+            queryEndpoint,
+            new DnsQuestion(profile.ServiceType, 12, 0x8001));
+        var multicast = publisher.ResponseEndpointForTest(
+            queryEndpoint,
+            new DnsQuestion(profile.ServiceType, 12, 1));
+        var unrelatedQu = publisher.ResponseEndpointForTest(
+            queryEndpoint,
+            new DnsQuestion(profile.ServiceType, 12, 1),
+            new DnsQuestion("unrelated.local.", 12, 0x8001));
+
+        return unicast.Equals(queryEndpoint)
+            && multicast.Equals(new IPEndPoint(IPAddress.Parse(ReceiverDefaults.MdnsMulticastAddress), ReceiverDefaults.MdnsPort))
+            && unrelatedQu.Equals(multicast);
+    }
+
     public static bool Ipv6ServiceProfilePreservesInterfaceIndex()
     {
         var address = IPAddress.Parse("fe80::1234");
@@ -111,6 +156,30 @@ public static class MdnsSmokeTests
 
         return txt.Contains("pw=true", StringComparer.Ordinal)
             && !txt.Contains("pw=false", StringComparer.Ordinal);
+    }
+
+    public static bool ResponseContainsHttpUploadRecords()
+    {
+        var profile = MdnsServiceProfile.CreateHttp(
+            "AABBCCDDEEFF",
+            "Windows AirPlay",
+            IPAddress.Parse("192.168.50.194"),
+            8080);
+        var publisher = new MdnsPublisher(profile, new TestStructuredLogger());
+        var response = publisher.BuildResponseForTest();
+        var answers = DnsPacketReader.ReadAnswers(response);
+        var txt = answers
+            .Where(static a => a.Type == 16)
+            .SelectMany(static a => ReadTxtRecords(a.Data))
+            .ToArray();
+        var srv = answers.FirstOrDefault(static a => a.Type == 33);
+
+        return answers.Count == 4
+            && answers.Any(a => string.Equals(a.Name, ReceiverDefaults.HttpServiceType + ".", StringComparison.OrdinalIgnoreCase))
+            && answers.Any(a => string.Equals(a.Name, "windows airplay files._http._tcp.local.", StringComparison.OrdinalIgnoreCase))
+            && txt.SequenceEqual(["path=/"], StringComparer.Ordinal)
+            && srv is not null
+            && BinaryPrimitives.ReadUInt16BigEndian(srv.Data.AsSpan(4, 2)) == 8080;
     }
 
     public static bool ReaderParsesCompressedResourceRecords()

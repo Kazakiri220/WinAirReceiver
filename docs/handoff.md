@@ -1,6 +1,70 @@
 # Handoff Prompt
 
-Copy this into the next conversation:
+## Current Handoff (2026-07-23)
+
+Copy this concise prompt into the next implementation conversation:
+
+```text
+Work in G:\git repositories\WinAirReceiver. Read IMPLEMENTATION_CONTROL.md first, then
+docs/design/README.md, docs/design/p9-bidirectional-file-exchange.md, the active P9 week plan, and
+docs/p9-test-matrix.md.
+
+P6 and P7 are complete. P8 has a working self-target/encryption/retransmit/discovery foundation, but
+external shairport-sync/hardware/drift qualification is paused. The maintainer's immediate priority
+is P9 bidirectional LAN file exchange; execute P9-W1 through W5 before resuming P8.3.
+
+Start with docs/p9-week1-plan.md. Do not jump to WinForms or expose /x/{token}/ routes before secret
+route logging is sanitized. Reuse the existing hand-written HttpServer, MultipartFormReader, and
+ReceiveFolderUploadHandler. Add no NuGet dependency. Never accept a caller filesystem path, expose a
+directory, buffer a shared file, persist a token/code/path/list, log a secret route, or turn on
+permanent /upload when starting a temporary exchange.
+
+After each atomic unit run the Core test runner. Register every test in Program.cs. Build with zero
+warnings and run git diff --check before handoff. Fill a P9 Completion Record/test-matrix row only
+after its named code and evidence pass. Preserve unrelated working-tree changes. Do not commit, tag,
+package, or publish unless the maintainer separately asks.
+```
+
+## P9-W5 Current Handoff (2026-08-21)
+
+- Follow-up 2026-09-06 (iPhone feedback): one reported upload was confirmed stored at 11:20:45 +08:00,
+  1,576,086 bytes. No user filename/path/content is recorded here. Added latest-receipt/folder UI
+  and a tray notification, simplified the tray/form/browser entry, and changed join codes to six
+  random digits or custom 4–12 case-insensitive ASCII letters/digits. Deliberate custom-code reuse
+  is allowed by the maintainer; direct-token expiry and rate limits remain unchanged. Core tests,
+  zero-warning build, Windows smoke and idle/active form rendering passed; see
+  `artifacts/p9-feedback-core-tests.txt`, `artifacts/p9-feedback-smoke/smoke-result.txt`, and
+  `artifacts/p9-feedback-ui/`. Retest the changed UI and custom-code upload flow on the iPhone;
+  the single confirmed upload does not close the full device acceptance gate.
+- New local test executable: `artifacts/p9-device-feedback/win-x64/WinAirReceiver.Windows.exe`.
+  Published-exe Windows smoke passed at `artifacts/p9-device-feedback/smoke-config/smoke-result.txt`.
+  Exit the old instance before the device retest and pass
+  `--config-dir artifacts/p9-device-test/manual-config` to keep the existing manual settings.
+- Follow-up 2026-09-06: canceled raw/multipart uploads now clean their staging file in `finally`.
+  Real Windows token-route TCP abort/cleanup/retry and direct handler cancellation checks passed,
+  closing P9-UP-011. Core, zero-warning solution build, and Windows smoke passed; evidence is at
+  `artifacts/p9w5-upload-cleanup-smoke/smoke-result.txt`. Other W5 gates remain open.
+- P9-W1 through P9-W4 automated implementation is present: the Core secret-safe contract and
+  streaming download surface, the Windows selected-file coordinator and lifecycle, private-LAN
+  direct URL construction, join-code redemption, and the temporary browser upload flow with a
+  persistent `/upload` gate kept independent.
+- W5 automatic review and release-qualification work is in progress. The automated P9 preflight
+  covers Core/build/publish/Windows smoke and safe secret/path scanning; its manifest is under
+  `artifacts/p9-file-exchange-evidence/`. This evidence does not by itself make P9 release-qualified.
+- Required evidence still missing is the published-executable iPhone Safari pass, iPhone Shortcut
+  upload enabled/disabled pass, second-Windows-PC pass, real-LAN stop/replace/expiry/mutation and
+  network-recovery pass, long-duration/resource stability, and simultaneous AirPlay playback while
+  transfers run. These remain NOT_RUN rather than PASS.
+- Next step is to run those checks from the isolated single-file publish directory, record only
+  redacted evidence, then close the W5 matrix/completion records and release-package audit. P8
+  external-target sender interoperability and drift work remains experimental/pending and follows
+  P9.
+
+## Historical Handoff Archive
+
+The long block below preserves early P0–P5 implementation evidence. It is audit history, not the
+current execution queue; in particular, its final packaging/version instruction is superseded by
+the P9 handoff above.
 
 ```text
 We are working on WinAirReceiver at G:\git repositories\WinAirReceiver, a new C#/.NET 10 Windows native AirPlay 1/RAOP audio receiver under GPL-3.0-or-later. Do not work in the old Shairport4w repo except as a reference.
@@ -653,5 +717,8 @@ Important current boundary:
   - silent PCM packets: 18
   - interpretation: Week 3 live PCM diagnostics are complete; the fixed decoder handled playback, two track changes, pause/silence, AES decrypt, ALAC headers, and PCM reconstruction without sampled decode errors.
 
-Next task: choose the final public version name, rerun `cmd /c scripts\package-release.cmd -NoRestore -Version <version>`, then decide whether to create a git commit/tag and publish the generated zip/checksum. Keep default IPv6 discovery/playback disabled unless a separate real iOS IPv6 validation slice is planned.
+Historical next task (superseded on 2026-07-23 by the P9 handoff above): choose the final public
+version name and package the P0–P5 candidate. Do not execute this historical instruction while P9 is
+the active queue. Keep default IPv6 discovery/playback disabled unless a separate real iOS IPv6
+validation slice is planned.
 ```

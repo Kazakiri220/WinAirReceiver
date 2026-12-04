@@ -262,6 +262,91 @@ public static class ParserSmokeTests
         return !result.Succeeded && result.FailureReason == "invalid_nonce";
     }
 
+    public static bool RejectsDigestNonceReplayAfterSuccessfulAuthentication()
+    {
+        const string password = "digest-password";
+        const string username = "iTunes";
+        const string realm = "raop";
+        const string method = "OPTIONS";
+        const string uri = "*";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var response = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        var request = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{response}\""
+            },
+            []);
+
+        var first = authenticator.Authenticate(request);
+        var replay = authenticator.Authenticate(request);
+        return first.Succeeded
+            && !replay.Succeeded
+            && replay.FailureReason == "invalid_nonce";
+    }
+
+    public static bool FailedDigestAttemptDoesNotConsumeNonce()
+    {
+        const string password = "digest-password";
+        const string username = "iTunes";
+        const string realm = "raop";
+        const string method = "OPTIONS";
+        const string uri = "*";
+        var authenticator = new RtspDigestAuthenticator(password, realm);
+        var nonce = ExtractDigestParameter(authenticator.CreateChallengeHeader(), "nonce");
+        var ha1 = Md5Hex($"{username}:{realm}:{password}");
+        var ha2 = Md5Hex($"{method}:{uri}");
+        var correctResponse = Md5Hex($"{ha1}:{nonce}:{ha2}");
+        var failedRequest = new RtspRequest(
+            method,
+            uri,
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"00000000000000000000000000000000\""
+            },
+            []);
+        var correctRequest = failedRequest with
+        {
+            Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{correctResponse}\""
+            }
+        };
+
+        var failed = authenticator.Authenticate(failedRequest);
+        var correct = authenticator.Authenticate(correctRequest);
+        return !failed.Succeeded
+            && failed.FailureReason == "digest_response_mismatch"
+            && correct.Succeeded;
+    }
+
+    public static bool RejectsBasicAuthorizationEvenWithCorrectPassword()
+    {
+        const string password = "digest-password";
+        var authenticator = new RtspDigestAuthenticator(password);
+        var basicValue = Convert.ToBase64String(Encoding.UTF8.GetBytes($"iTunes:{password}"));
+        var request = new RtspRequest(
+            "OPTIONS",
+            "*",
+            "RTSP/1.0",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Authorization"] = $"Basic {basicValue}"
+            },
+            []);
+
+        var result = authenticator.Authenticate(request);
+        return !result.Succeeded
+            && result.FailureReason == "unsupported_authorization_scheme";
+    }
+
     public static bool FormatsStructuredLogsWithSensitiveRedaction()
     {
         const string password = "log-redaction-password";
@@ -498,6 +583,71 @@ public static class ParserSmokeTests
         var decrypted = decryptor.DecryptAesKey(encrypted);
 
         return decrypted.SequenceEqual(sessionKey);
+    }
+
+    public static bool LoadsBundledRaopCompatibilityKeyAndDecryptsKnownSessionKey()
+    {
+        const int expectedBytes = 1179;
+        const string expectedSha256 = "afac3fe4921c0981019adbc62c01c4d76c5e304540381970c99b5aa383b77a35";
+        var expectedSessionKey = Hex("00112233445566778899aabbccddeeff");
+        var encryptedSessionKey = Convert.FromBase64String(
+            "s1lMtGlyvtYkJXzRCIslHC1fhnDX1cC5i1e/MAhbuB9X5Z3R9sXOWKDPj48GIlR6T5Yhy3ypFrHMfHQI7iNriNpaZ/oyfngSqVVMgUMwMN7CNE0s6UcMDqeqTFHq1fGJ3Cyb382WiQjzXsv+QSq/25pg6WQvpJcWUw3AZB42Buz7ZbBo7IZ2hZyqfK9LGSKWIMdRW8/r7ffBDNajT+MbSjtfWdN+hnWEFBgXMgw8whUdw0KW3VZZXOs4A/jgjEGEWCpx/Ul+gYyFxB5uW/lxW1kIvNqeqcXPyRaOBtRjXFZaK4dKxC9IsiXLKAN78FtifpjQeiGmdZB7EW5LYCBOrA==");
+
+        var result = RaopPrivateKeyLoader.LoadConfiguredOrBundledKeyBlob(null);
+        using var decryptor = new BcryptRaopAesKeyDecryptor(result.KeyBlob);
+        var decrypted = decryptor.DecryptAesKey(encryptedSessionKey);
+        var sha256 = Convert.ToHexString(SHA256.HashData(result.KeyBlob)).ToLowerInvariant();
+
+        return result.Source == RaopPrivateKeyLoader.BundledCompatibilitySource
+            && result.BundledRaopCompatibilityKey
+            && result.Bytes == expectedBytes
+            && string.Equals(sha256, expectedSha256, StringComparison.Ordinal)
+            && decrypted.SequenceEqual(expectedSessionKey);
+    }
+
+    public static bool RejectsMissingConfiguredRaopKeyWithoutBundledFallback()
+    {
+        try
+        {
+            RaopPrivateKeyLoader.LoadConfiguredOrBundledKeyBlob(Path.Combine(
+                Path.GetTempPath(),
+                "WinAirReceiver-missing-raop-key.b64"));
+            return false;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message.Contains("not found", StringComparison.Ordinal)
+                && ex.Message.Contains("Clear the RAOP key file setting", StringComparison.Ordinal);
+        }
+    }
+
+    public static bool RejectsMalformedConfiguredRaopKeyWithRecoveryHint()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"WinAirReceiver-malformed-raop-key-{Guid.NewGuid():N}.b64");
+        try
+        {
+            File.WriteAllText(path, Convert.ToBase64String([0x01, 0x02, 0x03]));
+            RaopPrivateKeyLoader.LoadConfiguredOrBundledKeyBlob(path);
+            return false;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message.Contains("malformed", StringComparison.Ordinal)
+                && ex.Message.Contains("Clear the RAOP key file setting", StringComparison.Ordinal);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     public static bool ParsesAlacFrameHeaderMetadata()

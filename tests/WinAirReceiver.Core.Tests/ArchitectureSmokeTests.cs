@@ -11,8 +11,10 @@ public static class ArchitectureSmokeTests
     {
         return ReceiverDefaults.ProductName == "WinAirReceiver"
             && ReceiverDefaults.DefaultRtspPort == 5000
+            && ReceiverDefaults.DefaultHttpPort == 8080
             && ReceiverDefaults.MdnsPort == 5353
-            && ReceiverDefaults.RaopServiceType == "_raop._tcp.local";
+            && ReceiverDefaults.RaopServiceType == "_raop._tcp.local"
+            && ReceiverDefaults.HttpServiceType == "_http._tcp.local";
     }
 
     public static bool UsesFocusedMdnsImplementationWithoutExternalDependency()

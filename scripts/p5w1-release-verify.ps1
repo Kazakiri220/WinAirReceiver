@@ -43,6 +43,23 @@ function Assert-UnderDirectory {
     }
 }
 
+function Assert-PublishContentSafe {
+    param(
+        [string]$Path
+    )
+
+    $pathFull = [System.IO.Path]::GetFullPath($Path).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File)
+    $unexpected = @($files | Where-Object {
+        $relativePath = $_.FullName.Substring($pathFull.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+        $_.Extension -notin @(".exe", ".pdb") -or
+        $relativePath -match '(?i)(fixtures?|received|shared|settings|logs?|evidence|\.secrets|token|code|sidecars?)'
+    })
+    if ($unexpected.Count -gt 0) {
+        throw "Published package contains unexpected or sensitive files: $($unexpected.FullName -join ', ')"
+    }
+}
+
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $artifactsRoot = Join-Path $repo "artifacts"
 if (-not $ArtifactsDir) {
@@ -161,6 +178,8 @@ Invoke-Step "Validate smoke result fields" {
         "settingsValidationSmoke=True",
         "fileUploadSmoke=True",
         "fileUploadBrowserMultipartStored=True",
+        "fileExchangeSmoke=True",
+        "fileExchangeUploadHandlerGate=True",
         "statusPageSmoke=True",
         "discoveryDiagnosisSmoke=True",
         "settingsResetClearedPassword=True",
@@ -198,6 +217,8 @@ Invoke-Step "Validate release file shape" {
     if ($managedDlls.Count -gt 0) {
         throw "Release output is not single-file; found managed DLLs: $($managedDlls.Name -join ', ')"
     }
+
+    Assert-PublishContentSafe -Path $publishDir
 
     Write-Host "Published exe: $exe"
 }

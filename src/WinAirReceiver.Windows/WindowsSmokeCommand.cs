@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -11,6 +12,7 @@ using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Http;
 using WinAirReceiver.Playback;
+using WinAirReceiver.Windows.FileExchange;
 using WinAirReceiver.Windows.FileReceive;
 
 namespace WinAirReceiver.Windows;
@@ -27,6 +29,13 @@ internal static class WindowsSmokeCommand
     public static bool TryRun(string[] args, out int exitCode)
     {
         exitCode = 0;
+        var previewDir = ReadOption(args, "--ui-preview");
+        if (!string.IsNullOrWhiteSpace(previewDir))
+        {
+            exitCode = RenderMainFormPreview(previewDir);
+            return true;
+        }
+
         if (!args.Contains("--smoke", StringComparer.OrdinalIgnoreCase))
         {
             return false;
@@ -58,6 +67,7 @@ internal static class WindowsSmokeCommand
             var toastNotificationGateSmoke = RunToastNotificationGateSmoke();
             var nativeIntegrationSmoke = RunNativeIntegrationSmoke();
             var notificationRegistrationSmoke = RunNotificationRegistrationSmoke(configDirectory);
+            var fileExchangeSmoke = RunFileExchangeSmoke(configDirectory);
 
             using var receiverHost = new ReceiverHost();
             var snapshot = ReceiverDiagnostics.Capture(receiverHost, settings, settingsStore.SettingsPath);
@@ -85,6 +95,7 @@ internal static class WindowsSmokeCommand
                 nativeIntegrationSmoke,
                 notificationRegistrationSmoke,
                 discoveryDiagnosisSmoke,
+                fileExchangeSmoke,
                 requireNoRaopKey,
                 requireNoRaopKeySatisfied));
             exitCode = settingsMigrationSmoke.Succeeded
@@ -101,6 +112,7 @@ internal static class WindowsSmokeCommand
                 && nativeIntegrationSmoke.Succeeded
                 && notificationRegistrationSmoke.Succeeded
                 && discoveryDiagnosisSmoke.Succeeded
+                && fileExchangeSmoke.Succeeded
                 && requireNoRaopKeySatisfied
                 ? 0
                 : 2;
@@ -172,6 +184,7 @@ internal static class WindowsSmokeCommand
         NativeIntegrationSmokeResult nativeIntegrationSmoke,
         NotificationRegistrationSmokeResult notificationRegistrationSmoke,
         DiscoveryDiagnosisSmokeResult discoveryDiagnosisSmoke,
+        FileExchangeSmokeResult fileExchangeSmoke,
         bool requireNoRaopKey,
         bool requireNoRaopKeySatisfied)
     {
@@ -189,6 +202,7 @@ internal static class WindowsSmokeCommand
             && nativeIntegrationSmoke.Succeeded
             && notificationRegistrationSmoke.Succeeded
             && discoveryDiagnosisSmoke.Succeeded
+            && fileExchangeSmoke.Succeeded
             && requireNoRaopKeySatisfied;
 
         return string.Join(
@@ -267,6 +281,9 @@ internal static class WindowsSmokeCommand
             $"fileUploadConcurrentBusyRejected={fileUploadSmoke.ConcurrentBusyRejected}",
             $"fileUploadIncomingHidden={fileUploadSmoke.IncomingHidden}",
             $"fileUploadStalePartCleaned={fileUploadSmoke.StalePartCleaned}",
+            $"fileUploadRawCancellationCleanup={fileUploadSmoke.RawCancellationCleanup}",
+            $"fileUploadMultipartCancellationCleanup={fileUploadSmoke.MultipartCancellationCleanup}",
+            $"fileUploadReceiptNotifications={fileUploadSmoke.ReceiptNotifications}",
             $"statusPageSmoke={statusPageSmoke.Succeeded}",
             $"statusPageJsonRedacted={statusPageSmoke.JsonRedacted}",
             $"statusPageArtworkEtag={statusPageSmoke.ArtworkEtag}",
@@ -301,6 +318,25 @@ internal static class WindowsSmokeCommand
             $"discoveryDiagnosisFindingCount={discoveryDiagnosisSmoke.FindingCount}",
             $"discoveryDiagnosisStoppedRtspBlocker={discoveryDiagnosisSmoke.StoppedRtspBlocker}",
             $"discoveryDiagnosisFirewallFixAction={discoveryDiagnosisSmoke.FirewallFixAction}",
+            $"fileExchangeSmoke={fileExchangeSmoke.Succeeded}",
+            $"fileExchangeSelectionRules={fileExchangeSmoke.SelectionRules}",
+            $"fileExchangeSafeSnapshot={fileExchangeSmoke.SafeSnapshot}",
+            $"fileExchangeByteEqualRead={fileExchangeSmoke.ByteEqualRead}",
+            $"fileExchangeChangedLength={fileExchangeSmoke.ChangedLength}",
+            $"fileExchangeChangedTimestamp={fileExchangeSmoke.ChangedTimestamp}",
+            $"fileExchangeChangedDelete={fileExchangeSmoke.ChangedDelete}",
+            $"fileExchangeUnavailable={fileExchangeSmoke.Unavailable}",
+            $"fileExchangeLeaseCap={fileExchangeSmoke.LeaseCap}",
+            $"fileExchangeOldLeaseGeneration={fileExchangeSmoke.OldLeaseGeneration}",
+            $"fileExchangeLifecycle={fileExchangeSmoke.Lifecycle}",
+            $"fileExchangeProviderRestart={fileExchangeSmoke.ProviderRestart}",
+            $"fileExchangeUrlRefresh={fileExchangeSmoke.UrlRefresh}",
+            $"fileExchangeSettingsSecretFree={fileExchangeSmoke.SettingsSecretFree}",
+            $"fileExchangeLocalWebOnly={fileExchangeSmoke.LocalWebOnly}",
+            $"fileExchangeUploadHandlerGate={fileExchangeSmoke.UploadHandlerGate}",
+            $"fileExchangeAbortedUploadRecovery={fileExchangeSmoke.AbortedUploadRecovery}",
+            $"fileExchangeCustomJoinCode={fileExchangeSmoke.CustomJoinCode}",
+            $"fileExchangeUiContract={fileExchangeSmoke.UiContract}",
             $"dacpRemoteControlSession={snapshot.RemoteControl.HasSession}",
             string.Empty);
     }
@@ -473,6 +509,397 @@ internal static class WindowsSmokeCommand
             InvalidFilePreserved: invalidFilePreserved);
     }
 
+    private static FileExchangeSmokeResult RunFileExchangeSmoke(string configDirectory)
+    {
+        try
+        {
+            var smokeDirectory = Path.Combine(configDirectory, "file-exchange-smoke");
+            Directory.CreateDirectory(smokeDirectory);
+            var uploadHandlerGate = !ReceiverHost.ShouldCreateUploadHandler(false, false, true)
+                && ReceiverHost.ShouldCreateUploadHandler(true, false, true)
+                && !ReceiverHost.ShouldCreateUploadHandler(true, false, false)
+                && ReceiverHost.ShouldCreateUploadHandler(true, true, false);
+            var uiContract = !FileExchangeForm.AllowUploadsText.Contains("temporary", StringComparison.OrdinalIgnoreCase)
+                && !FileExchangeForm.AllowUploadsText.Contains("Week 4", StringComparison.OrdinalIgnoreCase)
+                && !FileExchangeForm.JoinCodeLabelText.Contains("Week 4", StringComparison.OrdinalIgnoreCase)
+                && FileExchangeForm.IsJoinCodeCopyReady(true, "0123456789", true, false)
+                && !FileExchangeForm.IsJoinCodeCopyReady(false, "0123456789", true, false)
+                && !FileExchangeForm.IsJoinCodeCopyReady(true, null, true, false)
+                && !FileExchangeForm.IsJoinCodeCopyReady(true, "0123456789", false, false)
+                && !FileExchangeForm.IsJoinCodeCopyReady(true, "0123456789", true, true);
+            var stablePath = Path.Combine(smokeDirectory, "stable.bin");
+            var mutationPath = Path.Combine(smokeDirectory, "mutation.bin");
+            var deletedPath = Path.Combine(smokeDirectory, "deleted.bin");
+            var conflictPath = Path.Combine(smokeDirectory, "conflict.bin");
+            var unicodePath = Path.Combine(smokeDirectory, "共享 文件.txt");
+            var zeroPath = Path.Combine(smokeDirectory, "zero.bin");
+            var stableBytes = Encoding.UTF8.GetBytes("stable smoke bytes");
+            File.WriteAllBytes(stablePath, stableBytes);
+            File.WriteAllBytes(mutationPath, [1, 2, 3]);
+            File.WriteAllBytes(deletedPath, [4, 5, 6]);
+            File.WriteAllBytes(conflictPath, [7, 8, 9]);
+            File.WriteAllText(unicodePath, "unicode smoke");
+            File.WriteAllBytes(zeroPath, []);
+
+            var selection = SharedFileSelectionValidator.Validate([stablePath, stablePath, unicodePath, zeroPath]);
+            var missingSelection = SharedFileSelectionValidator.Validate([Path.Combine(smokeDirectory, "missing.bin")]);
+            var directorySelection = SharedFileSelectionValidator.Validate([smokeDirectory]);
+            var tooManySelection = SharedFileSelectionValidator.Validate(
+                Enumerable.Repeat(stablePath, SharedFileSelectionValidator.MaxFileCount + 1).ToArray());
+
+            using var zeroCoordinator = new FileExchangeCoordinator(new SynchronizationContext());
+            var zeroRejectedWithoutUploads = !zeroCoordinator.TryStart([], allowUploads: false, DateTimeOffset.UtcNow).Succeeded;
+            var zeroAcceptedWithUploads = zeroCoordinator.TryStart([], allowUploads: true, DateTimeOffset.UtcNow).Succeeded
+                && zeroCoordinator.GetUiState(DateTimeOffset.UtcNow).Files.Count == 0;
+
+            var now = DateTimeOffset.UtcNow;
+            var initialToken = new string('A', FileExchangeSecrets.DirectTokenLength);
+            var capToken = new string('D', FileExchangeSecrets.DirectTokenLength);
+            var oldToken = new string('E', FileExchangeSecrets.DirectTokenLength);
+            var replacementToken = new string('F', FileExchangeSecrets.DirectTokenLength);
+            var expiryToken = new string('G', FileExchangeSecrets.DirectTokenLength);
+            var tokens = new Queue<string>([initialToken, capToken, oldToken, replacementToken, expiryToken]);
+            var sessionIds = new Queue<string>([
+                new string('S', FileExchangeSecrets.SessionIdLength),
+                new string('T', FileExchangeSecrets.SessionIdLength),
+                new string('U', FileExchangeSecrets.SessionIdLength),
+                new string('V', FileExchangeSecrets.SessionIdLength),
+                new string('W', FileExchangeSecrets.SessionIdLength)]);
+            var joinCodes = new Queue<string>(["0123456789", "ABCDEFGHJK", "K23456789Z", "M23456789Z", "N23456789Z"]);
+            var fileIds = new Queue<string>([
+                new string('a', FileExchangeSecrets.FileIdLength),
+                new string('b', FileExchangeSecrets.FileIdLength),
+                new string('c', FileExchangeSecrets.FileIdLength),
+                new string('d', FileExchangeSecrets.FileIdLength),
+                new string('e', FileExchangeSecrets.FileIdLength),
+                new string('f', FileExchangeSecrets.FileIdLength),
+                new string('g', FileExchangeSecrets.FileIdLength),
+                new string('h', FileExchangeSecrets.FileIdLength),
+                new string('i', FileExchangeSecrets.FileIdLength)]);
+            using var coordinator = new FileExchangeCoordinator(
+                new SynchronizationContext(),
+                tokenFactory: tokens.Dequeue,
+                fileIdFactory: fileIds.Dequeue,
+                sessionIdFactory: sessionIds.Dequeue,
+                joinCodeFactory: joinCodes.Dequeue);
+
+            var started = coordinator.TryStart(
+                [stablePath, mutationPath, deletedPath, conflictPath],
+                allowUploads: true,
+                now);
+            var initialSnapshot = coordinator.TryGetSnapshot(initialToken, now);
+            var stableFile = initialSnapshot?.Files.SingleOrDefault(static file => file.DisplayName == "stable.bin");
+            var mutationFile = initialSnapshot?.Files.SingleOrDefault(static file => file.DisplayName == "mutation.bin");
+            var deletedFile = initialSnapshot?.Files.SingleOrDefault(static file => file.DisplayName == "deleted.bin");
+            var conflictFile = initialSnapshot?.Files.SingleOrDefault(static file => file.DisplayName == "conflict.bin");
+            var serializedSnapshot = initialSnapshot is null ? string.Empty : JsonSerializer.Serialize(initialSnapshot);
+            var safeSnapshot = started.Succeeded
+                && initialSnapshot is not null
+                && initialSnapshot.Files.Count == 4
+                && !serializedSnapshot.Contains(stablePath, StringComparison.Ordinal)
+                && !serializedSnapshot.Contains(mutationPath, StringComparison.Ordinal)
+                && !serializedSnapshot.Contains(deletedPath, StringComparison.Ordinal);
+
+            var byteEqualRead = false;
+            var changedTimestamp = false;
+            if (stableFile is not null)
+            {
+                var open = coordinator.OpenReadAsync(
+                    initialToken,
+                    stableFile.FileId,
+                    now,
+                    CancellationToken.None).GetAwaiter().GetResult();
+                if (open.Status == FileExchangeOpenStatus.Success && open.Lease is not null)
+                {
+                    var bytes = ReadLeaseBytes(open.Lease);
+                    byteEqualRead = bytes.SequenceEqual(stableBytes)
+                        && open.Lease.Length == stableFile.Length
+                        && open.Lease.LastWriteTimeUtc == stableFile.LastWriteTimeUtc;
+                }
+
+                File.SetLastWriteTimeUtc(stablePath, stableFile.LastWriteTimeUtc.UtcDateTime.AddMinutes(1));
+                changedTimestamp = coordinator.OpenReadAsync(initialToken, stableFile.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.Changed;
+            }
+
+            File.WriteAllBytes(mutationPath, [1, 2, 3, 4]);
+            var changedLength = mutationFile is not null
+                && coordinator.OpenReadAsync(initialToken, mutationFile.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.Changed;
+
+            File.Delete(deletedPath);
+            File.WriteAllBytes(deletedPath, [9, 10, 11, 12]);
+            var changedDelete = deletedFile is not null
+                && coordinator.OpenReadAsync(initialToken, deletedFile.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.Changed;
+
+            var unavailable = false;
+            if (conflictFile is not null)
+            {
+                using var conflictStream = new FileStream(conflictPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                unavailable = coordinator.OpenReadAsync(initialToken, conflictFile.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.Unavailable;
+            }
+
+            var capStart = coordinator.TryStart([stablePath], allowUploads: true, now);
+            var capSnapshot = coordinator.TryGetSnapshot(capToken, now);
+            var capLeases = new List<SharedFileReadLease>();
+            if (capStart.Succeeded && capSnapshot?.Files.SingleOrDefault() is { } capFile)
+            {
+                for (var index = 0; index < FileExchangeCoordinator.MaxActiveDownloads; index++)
+                {
+                    var opened = coordinator.OpenReadAsync(capToken, capFile.FileId, now, CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                    if (opened.Status == FileExchangeOpenStatus.Success && opened.Lease is not null)
+                    {
+                        capLeases.Add(opened.Lease);
+                    }
+                }
+            }
+
+            var capRejected = capLeases.Count == FileExchangeCoordinator.MaxActiveDownloads
+                && capSnapshot?.Files.SingleOrDefault() is { } capFileForReject
+                && coordinator.OpenReadAsync(capToken, capFileForReject.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.TooManyDownloads;
+            if (capLeases.Count > 0)
+            {
+                capLeases[0].DisposeAsync().GetAwaiter().GetResult();
+            }
+
+            var capRecovered = capSnapshot?.Files.SingleOrDefault() is { } capFileForRetry
+                && coordinator.OpenReadAsync(capToken, capFileForRetry.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult() is { Status: FileExchangeOpenStatus.Success, Lease: not null } recovered
+                && DisposeLeaseForSmoke(recovered.Lease);
+            foreach (var lease in capLeases.Skip(1))
+            {
+                lease.DisposeAsync().GetAwaiter().GetResult();
+            }
+
+            var oldLeaseStart = coordinator.TryStart([stablePath], allowUploads: true, now);
+            var oldSnapshot = coordinator.TryGetSnapshot(oldToken, now);
+            var oldLeaseResult = oldSnapshot?.Files.SingleOrDefault() is { } oldFile
+                ? coordinator.OpenReadAsync(oldToken, oldFile.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult()
+                : FileExchangeOpenResult.Failure(FileExchangeOpenStatus.NotFound);
+            var oldLease = oldLeaseResult.Lease;
+            var replacementStart = coordinator.TryStart([stablePath], allowUploads: true, now);
+            var replacementSnapshot = coordinator.TryGetSnapshot(replacementToken, now);
+            var oldCredentialRejected = oldLeaseStart.Succeeded
+                && replacementStart.Succeeded
+                && replacementSnapshot is not null
+                && coordinator.TryGetSnapshot(oldToken, now) is null;
+            var replacementLeases = new List<SharedFileReadLease>();
+            if (replacementStart.Succeeded && replacementSnapshot?.Files.SingleOrDefault() is { } replacementFile)
+            {
+                for (var index = 0; index < 3; index++)
+                {
+                    var opened = coordinator.OpenReadAsync(replacementToken, replacementFile.FileId, now, CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                    if (opened.Status == FileExchangeOpenStatus.Success && opened.Lease is not null)
+                    {
+                        replacementLeases.Add(opened.Lease);
+                    }
+                }
+            }
+
+            var replacementCappedBeforeOldRelease = replacementSnapshot?.Files.SingleOrDefault() is { } replacementFileForCap
+                && coordinator.OpenReadAsync(replacementToken, replacementFileForCap.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.TooManyDownloads;
+            oldLease?.DisposeAsync().GetAwaiter().GetResult();
+            var replacementRecoveredAfterOldRelease = replacementSnapshot?.Files.SingleOrDefault() is { } replacementFileForRetry
+                && coordinator.OpenReadAsync(replacementToken, replacementFileForRetry.FileId, now, CancellationToken.None)
+                    .GetAwaiter().GetResult() is { Status: FileExchangeOpenStatus.Success, Lease: not null } replacementLease
+                && DisposeLeaseForSmoke(replacementLease.Lease);
+            foreach (var lease in replacementLeases)
+            {
+                lease.DisposeAsync().GetAwaiter().GetResult();
+            }
+
+            coordinator.Stop();
+            var stopped = coordinator.TryGetSnapshot(replacementToken, now) is null;
+            var expiryStart = coordinator.TryStart([stablePath], allowUploads: true, now, TimeSpan.FromSeconds(1));
+            var expiredSnapshot = coordinator.TryGetSnapshot(expiryToken, now + TimeSpan.FromSeconds(2));
+            var lifecycle = coordinator.GetUiState(now + TimeSpan.FromSeconds(2)).Lifecycle == FileExchangeLifecycle.Expired;
+            var expiryRejected = expiryStart.Succeeded
+                && expiredSnapshot is null
+                && coordinator.OpenReadAsync(expiryToken, new string('i', FileExchangeSecrets.FileIdLength), now + TimeSpan.FromSeconds(2), CancellationToken.None)
+                    .GetAwaiter().GetResult().Status == FileExchangeOpenStatus.NotFound;
+
+            var restartCoordinator = new FileExchangeCoordinator(new SynchronizationContext());
+            var restartStart = restartCoordinator.TryStart([stablePath], allowUploads: true, now);
+            var restartToken = restartCoordinator.GetUiState(now).DirectToken;
+            var restartSnapshot = restartToken is null ? null : restartCoordinator.TryGetSnapshot(restartToken, now);
+            var providerRestart = false;
+            using (var firstHost = new ReceiverHost(restartCoordinator))
+            {
+                firstHost.StopAsync().GetAwaiter().GetResult();
+                using var secondHost = new ReceiverHost(restartCoordinator);
+                providerRestart = restartStart.Succeeded
+                    && ReferenceEquals(firstHost.FileExchangeProvider, restartCoordinator)
+                    && ReferenceEquals(secondHost.FileExchangeProvider, restartCoordinator)
+                    && restartSnapshot is not null
+                    && restartCoordinator.TryGetSnapshot(restartToken!, now)?.SessionId == restartSnapshot.SessionId;
+            }
+
+            restartCoordinator.Dispose();
+            var urlToken = new string('Z', FileExchangeSecrets.DirectTokenLength);
+            var urlFirst = FileExchangeUrlBuilder.TryBuild(
+                IPAddress.Parse("192.168.10.20"),
+                8080,
+                urlToken,
+                out _,
+                out var firstUrl);
+            var urlSecond = FileExchangeUrlBuilder.TryBuild(
+                IPAddress.Parse("10.20.30.40"),
+                8080,
+                urlToken,
+                out _,
+                out var secondUrl);
+            var urlRefresh = urlFirst
+                && urlSecond
+                && !string.Equals(firstUrl, secondUrl, StringComparison.Ordinal)
+                && firstUrl.Contains(urlToken, StringComparison.Ordinal)
+                && secondUrl.Contains(urlToken, StringComparison.Ordinal)
+                && !FileExchangeUrlBuilder.TryBuild(IPAddress.Loopback, 8080, urlToken, out _, out _)
+                && !FileExchangeUrlBuilder.TryBuild(IPAddress.Parse("8.8.8.8"), 8080, urlToken, out _, out _)
+                && !FileExchangeUrlBuilder.TryBuild(IPAddress.Any, 8080, urlToken, out _, out _);
+
+            var localOnlySettingsPath = Path.Combine(smokeDirectory, "local-only-settings.json");
+            var localOnlyStore = new WindowsReceiverSettingsStore(localOnlySettingsPath);
+            var localOnlySettings = TrayApplicationContext.EnableLocalWebForFileExchange(new WindowsReceiverSettings
+            {
+                ConfigDirectory = smokeDirectory,
+                LocalWebServiceEnabled = false,
+                FileUploadEnabled = false
+            });
+            localOnlyStore.Save(localOnlySettings);
+            var localOnlyJson = File.ReadAllText(localOnlySettingsPath);
+            var localWebOnly = localOnlySettings.LocalWebServiceEnabled
+                && !localOnlySettings.FileUploadEnabled
+                && localOnlyJson.Contains("\"localWebServiceEnabled\": true", StringComparison.Ordinal)
+                && localOnlyJson.Contains("\"fileUploadEnabled\": false", StringComparison.Ordinal);
+
+            var settingsSecretPath = Path.Combine(smokeDirectory, "secret-scan-settings.json");
+            var secretStore = new WindowsReceiverSettingsStore(settingsSecretPath);
+            var secretSettings = secretStore.Save(new WindowsReceiverSettings { ConfigDirectory = smokeDirectory });
+            var secretJson = File.ReadAllText(settingsSecretPath);
+            var diagnosticsPath = Path.Combine(smokeDirectory, "secret-scan-diagnostics.zip");
+            using (var diagnosticsHost = new ReceiverHost(coordinator))
+            {
+                var diagnosticsSnapshot = ReceiverDiagnostics.Capture(diagnosticsHost, secretSettings, settingsSecretPath);
+                DiagnosticsLogExporter.Export(diagnosticsPath, diagnosticsSnapshot);
+            }
+
+            using var diagnosticsArchive = ZipFile.OpenRead(diagnosticsPath);
+            var diagnosticText = string.Join(
+                "\n",
+                diagnosticsArchive.Entries.Select(entry =>
+                {
+                    using var reader = new StreamReader(entry.Open());
+                    return reader.ReadToEnd();
+                }));
+            var settingsSecretFree = !secretJson.Contains(initialToken, StringComparison.Ordinal)
+                && !secretJson.Contains(stablePath, StringComparison.Ordinal)
+                && !diagnosticText.Contains(initialToken, StringComparison.Ordinal)
+                && !diagnosticText.Contains(stablePath, StringComparison.Ordinal);
+
+            return new FileExchangeSmokeResult(
+                SelectionRules: selection.Succeeded
+                    && selection.Files.Count == 3
+                    && selection.Files.Any(static file => file.DisplayName.Contains("共享", StringComparison.Ordinal))
+                    && selection.Files.Any(static file => file.Length == 0)
+                    && !missingSelection.Succeeded
+                    && !directorySelection.Succeeded
+                    && !tooManySelection.Succeeded
+                    && zeroRejectedWithoutUploads
+                    && zeroAcceptedWithUploads,
+                SafeSnapshot: safeSnapshot,
+                ByteEqualRead: byteEqualRead,
+                ChangedLength: changedLength,
+                ChangedTimestamp: changedTimestamp,
+                ChangedDelete: changedDelete,
+                Unavailable: unavailable,
+                LeaseCap: capRejected && capRecovered,
+                OldLeaseGeneration: oldCredentialRejected
+                    && replacementCappedBeforeOldRelease
+                    && replacementRecoveredAfterOldRelease,
+                Lifecycle: stopped && lifecycle && expiryRejected,
+                ProviderRestart: providerRestart,
+                UrlRefresh: urlRefresh,
+                SettingsSecretFree: settingsSecretFree,
+                LocalWebOnly: localWebOnly,
+                UploadHandlerGate: uploadHandlerGate,
+                AbortedUploadRecovery: RunFileExchangeAbortedUploadSmoke(smokeDirectory).GetAwaiter().GetResult(),
+                CustomJoinCode: RunCustomJoinCodeSmoke(),
+                UiContract: uiContract);
+        }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException
+            or InvalidOperationException
+            or ArgumentException
+            or NotSupportedException
+            or SocketException
+            or OperationCanceledException
+            or System.Security.SecurityException
+            or System.ComponentModel.Win32Exception)
+        {
+            return FileExchangeSmokeResult.Failed;
+        }
+    }
+
+    private static bool RunCustomJoinCodeSmoke()
+    {
+        using var coordinator = new FileExchangeCoordinator(new SynchronizationContext());
+        var now = DateTimeOffset.UtcNow;
+        if (!coordinator.TryStart([], true, now, customJoinCode: "myCode12").Succeeded)
+        {
+            return false;
+        }
+
+        var first = coordinator.GetUiState(now);
+        if (first.JoinCode != "MYCODE12"
+            || coordinator.RedeemJoinCode("mycode12", "127.0.0.1", now).Token != first.DirectToken
+            || coordinator.TryStart([], true, now, customJoinCode: "123").Succeeded
+            || coordinator.GetUiState(now).DirectToken != first.DirectToken)
+        {
+            return false;
+        }
+
+        if (!coordinator.TryStart([], true, now, customJoinCode: "1234").Succeeded)
+        {
+            return false;
+        }
+
+        var replacement = coordinator.GetUiState(now);
+        var replaced = replacement.DirectToken != first.DirectToken
+            && coordinator.TryGetSnapshot(first.DirectToken!, now) is null
+            && coordinator.RedeemJoinCode("mycode12", "127.0.0.1", now).Status == JoinCodeRedemptionStatus.Rejected
+            && coordinator.RedeemJoinCode("1234", "127.0.0.1", now).Token == replacement.DirectToken;
+        coordinator.Stop();
+        return replaced
+            && coordinator.RedeemJoinCode("1234", "127.0.0.1", now).Status == JoinCodeRedemptionStatus.Rejected;
+    }
+
+    private static byte[] ReadLeaseBytes(SharedFileReadLease lease)
+    {
+        try
+        {
+            using var output = new MemoryStream();
+            lease.Stream.CopyTo(output);
+            return output.ToArray();
+        }
+        finally
+        {
+            lease.DisposeAsync().GetAwaiter().GetResult();
+        }
+    }
+
+    private static bool DisposeLeaseForSmoke(SharedFileReadLease lease)
+    {
+        lease.DisposeAsync().GetAwaiter().GetResult();
+        return true;
+    }
+
     private static FatalErrorSmokeResult RunFatalErrorSmoke(string configDirectory)
     {
         try
@@ -563,7 +990,9 @@ internal static class WindowsSmokeCommand
             File.WriteAllBytes(stalePart, [0x01, 0x02]);
 
             using var logger = new WindowsStructuredLogger(smokeDirectory);
-            var handler = new ReceiveFolderUploadHandler(receiveRoot, logger, maxConcurrentUploads: 1);
+            using var uploadHost = new ReceiverHost();
+            var handler = new ReceiveFolderUploadHandler(receiveRoot, logger, maxConcurrentUploads: 1,
+                onFileReceived: uploadHost.HandleFileReceived);
             var stalePartCleaned = !File.Exists(stalePart);
             var incomingHidden = (new DirectoryInfo(incoming).Attributes & FileAttributes.Hidden) == FileAttributes.Hidden;
             var port = GetFreeTcpPort();
@@ -586,6 +1015,7 @@ internal static class WindowsSmokeCommand
                         + "\r\n").Concat(body).ToArray(),
                     cancellation.Token).GetAwaiter().GetResult();
                 var storedPath = Path.Combine(receiveRoot, "你.bin");
+                var rawReceipt = uploadHost.LastReceivedFile is { DisplayName: "你.bin", Length: 5 };
                 var storedByteEqual = putResponse.Contains("HTTP/1.1 201 Created", StringComparison.Ordinal)
                     && File.Exists(storedPath)
                     && File.ReadAllBytes(storedPath).SequenceEqual(body);
@@ -618,6 +1048,7 @@ internal static class WindowsSmokeCommand
                     && File.ReadAllText(Path.Combine(receiveRoot, "browser.txt")) == "browser-body"
                     && !File.Exists(Path.Combine(receiveRoot, "ignored.txt"))
                     && !Directory.EnumerateFiles(incoming, "*.part", SearchOption.TopDirectoryOnly).Any();
+                var multipartReceipt = uploadHost.LastReceivedFile is { DisplayName: "browser.txt", Length: 12 };
 
                 var oversizeResponse = SendHttpRequestAsync(
                     port,
@@ -640,6 +1071,9 @@ internal static class WindowsSmokeCommand
                     ConcurrentBusyRejected: concurrentBusyRejected,
                     IncomingHidden: incomingHidden,
                     StalePartCleaned: stalePartCleaned,
+                    RawCancellationCleanup: RunCanceledFileUploadSmoke(smokeDirectory, multipart: false).GetAwaiter().GetResult(),
+                    MultipartCancellationCleanup: RunCanceledFileUploadSmoke(smokeDirectory, multipart: true).GetAwaiter().GetResult(),
+                    ReceiptNotifications: rawReceipt && multipartReceipt,
                     Error: null);
             }
             finally
@@ -665,8 +1099,176 @@ internal static class WindowsSmokeCommand
                 ConcurrentBusyRejected: false,
                 IncomingHidden: false,
                 StalePartCleaned: false,
+                RawCancellationCleanup: false,
+                MultipartCancellationCleanup: false,
+                ReceiptNotifications: false,
                 Error: ex.Message);
         }
+    }
+
+    private static async Task<bool> RunCanceledFileUploadSmoke(string smokeDirectory, bool multipart)
+    {
+        var testDirectory = Path.Combine(smokeDirectory, "canceled-upload", Guid.NewGuid().ToString("N"));
+        var receiveRoot = Path.Combine(testDirectory, "received");
+        var incoming = Path.Combine(receiveRoot, ".incoming");
+        var payload = Enumerable.Repeat((byte)'a', 128 * 1024).ToArray();
+        const string contentType = "multipart/form-data; boundary=CancellationSmoke";
+        var prefix = Encoding.ASCII.GetBytes(
+            "--CancellationSmoke\r\nContent-Disposition: form-data; name=\"file\"; filename=\"canceled.bin\"\r\n\r\n");
+        var body = multipart ? prefix.Concat(payload).ToArray() : payload;
+        var declaredLength = body.Length + 64;
+        using var logger = new WindowsStructuredLogger(testDirectory);
+        var receiptCount = 0;
+        var handler = new ReceiveFolderUploadHandler(
+            receiveRoot, logger, maxConcurrentUploads: 1, freeSpaceMarginBytes: 0,
+            availableFreeBytesProvider: _ => declaredLength,
+            onFileReceived: _ => receiptCount++);
+        using var cancellation = new CancellationTokenSource();
+        var stagedBytesObserved = false;
+        using var content = new SmokeCancelAtEndStream(body, () =>
+        {
+            stagedBytesObserved = Directory.EnumerateFiles(incoming, "*.part")
+                .Any(path => new FileInfo(path).Length > 0);
+            cancellation.Cancel();
+        });
+        var canceled = false;
+        try
+        {
+            if (multipart)
+            {
+                await handler.HandleMultipartUploadAsync(
+                    new MultipartUploadRequest(contentType, declaredLength, RemoteIp: null),
+                    (destination, token) => MultipartFormReader.ReadFirstFileAsync(
+                        content, contentType, destination, declaredLength, token),
+                    cancellation.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await handler.HandleUploadAsync(
+                    new UploadRequest("canceled.bin", null, declaredLength, RemoteIp: null),
+                    content, cancellation.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            canceled = true;
+        }
+
+        if (!canceled || !stagedBytesObserved || receiptCount != 0
+            || Directory.EnumerateFiles(receiveRoot).Any()
+            || Directory.EnumerateFiles(incoming, "*.part").Any())
+        {
+            return false;
+        }
+
+        // Reuse the same handler so a leaked slot or byte reservation rejects the retry.
+        using var retryContent = new MemoryStream(payload);
+        var retry = await handler.HandleUploadAsync(
+            new UploadRequest("recovered.bin", null, payload.Length, RemoteIp: null),
+            retryContent, CancellationToken.None).ConfigureAwait(false);
+        return retry.Accepted && receiptCount == 1
+            && File.ReadAllBytes(Path.Combine(receiveRoot, "recovered.bin")).SequenceEqual(payload)
+            && !Directory.EnumerateFiles(incoming, "*.part").Any();
+    }
+
+    private static async Task<bool> RunFileExchangeAbortedUploadSmoke(string smokeDirectory)
+    {
+        var testDirectory = Path.Combine(smokeDirectory, "aborted-upload", Guid.NewGuid().ToString("N"));
+        var receiveRoot = Path.Combine(testDirectory, "received");
+        var incoming = Path.Combine(receiveRoot, ".incoming");
+        using var logger = new WindowsStructuredLogger(testDirectory);
+        using var coordinator = new FileExchangeCoordinator(new SynchronizationContext());
+        var now = DateTimeOffset.UtcNow;
+        if (!coordinator.TryStart([], allowUploads: true, now, customJoinCode: "1234").Succeeded)
+        {
+            return false;
+        }
+
+        var token = coordinator.GetUiState(now).DirectToken;
+        var payload = Enumerable.Repeat((byte)'b', 256 * 1024).ToArray();
+        var body = Encoding.ASCII.GetBytes(
+            "--AbortSmoke\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recovered.bin\"\r\n\r\n")
+            .Concat(payload).Concat("\r\n--AbortSmoke--\r\n"u8.ToArray()).ToArray();
+        var headers = Encoding.ASCII.GetBytes(
+            $"POST /x/{token}/upload HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            + "Content-Type: multipart/form-data; boundary=AbortSmoke\r\n"
+            + $"Content-Length: {body.Length}\r\n\r\n");
+        using var uploadHost = new ReceiverHost(coordinator);
+        var handler = new ReceiveFolderUploadHandler(
+            receiveRoot, logger, maxConcurrentUploads: 1, freeSpaceMarginBytes: 0,
+            availableFreeBytesProvider: _ => body.Length,
+            onFileReceived: uploadHost.HandleFileReceived);
+        var port = GetFreeTcpPort();
+        var server = new HttpServer(IPAddress.Loopback, port, logger, handler,
+            fileUploadEnabled: false, fileExchangeProvider: coordinator);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = server.RunAsync(cancellation.Token);
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+            var join = await SendHttpRequestAsync(port,
+                "POST /exchange/join HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 9\r\n\r\ncode=1234"u8.ToArray(),
+                cancellation.Token).ConfigureAwait(false);
+            if (!join.StartsWith("HTTP/1.1 303 See Other", StringComparison.Ordinal)
+                || !join.Contains($"Location: /x/{token}/", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            using (var client = new TcpClient())
+            {
+                await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+                using var stream = client.GetStream();
+                await stream.WriteAsync(headers, cancellation.Token).ConfigureAwait(false);
+                await stream.WriteAsync(body.AsMemory(0, 128 * 1024), cancellation.Token).ConfigureAwait(false);
+                if (!await WaitForUploadStateAsync(() => Directory.EnumerateFiles(incoming, "*.part")
+                    .Any(path => new FileInfo(path).Length > 0), cancellation.Token).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                client.Client.LingerState = new LingerOption(true, 0);
+            }
+
+            if (!await WaitForUploadStateAsync(() => !Directory.EnumerateFiles(incoming, "*.part").Any(),
+                cancellation.Token).ConfigureAwait(false) || Directory.EnumerateFiles(receiveRoot).Any()
+                || uploadHost.LastReceivedFile is not null)
+            {
+                return false;
+            }
+
+            var response = await SendHttpRequestAsync(port, headers.Concat(body).ToArray(), cancellation.Token)
+                .ConfigureAwait(false);
+            var permanentResponse = await SendHttpRequestAsync(port,
+                "PUT /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"u8.ToArray(),
+                cancellation.Token).ConfigureAwait(false);
+            return response.StartsWith("HTTP/1.1 201 Created", StringComparison.Ordinal)
+                && uploadHost.LastReceivedFile is { DisplayName: "recovered.bin" } receipt
+                && receipt.Length == payload.Length
+                && File.ReadAllBytes(Path.Combine(receiveRoot, "recovered.bin")).SequenceEqual(payload)
+                && !Directory.EnumerateFiles(incoming, "*.part").Any()
+                && permanentResponse.StartsWith("HTTP/1.1 403 Forbidden", StringComparison.Ordinal);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> WaitForUploadStateAsync(Func<bool> ready, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 150; attempt++)
+        {
+            if (ready())
+            {
+                return true;
+            }
+
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
     }
 
     private static DiscoveryDiagnosisSmokeResult RunDiscoveryDiagnosisSmoke(ReceiverDiagnosticsSnapshot snapshot)
@@ -1222,6 +1824,66 @@ internal static class WindowsSmokeCommand
                 activePlaybackWindow));
     }
 
+    private sealed record FileExchangeSmokeResult(
+        bool SelectionRules,
+        bool SafeSnapshot,
+        bool ByteEqualRead,
+        bool ChangedLength,
+        bool ChangedTimestamp,
+        bool ChangedDelete,
+        bool Unavailable,
+        bool LeaseCap,
+        bool OldLeaseGeneration,
+        bool Lifecycle,
+        bool ProviderRestart,
+        bool UrlRefresh,
+        bool SettingsSecretFree,
+        bool LocalWebOnly,
+        bool UploadHandlerGate,
+        bool AbortedUploadRecovery,
+        bool CustomJoinCode,
+        bool UiContract)
+    {
+        public static FileExchangeSmokeResult Failed => new(
+            SelectionRules: false,
+            SafeSnapshot: false,
+            ByteEqualRead: false,
+            ChangedLength: false,
+            ChangedTimestamp: false,
+            ChangedDelete: false,
+            Unavailable: false,
+            LeaseCap: false,
+            OldLeaseGeneration: false,
+            Lifecycle: false,
+            ProviderRestart: false,
+            UrlRefresh: false,
+            SettingsSecretFree: false,
+            LocalWebOnly: false,
+            UploadHandlerGate: false,
+            AbortedUploadRecovery: false,
+            CustomJoinCode: false,
+            UiContract: false);
+
+        public bool Succeeded => SelectionRules
+            && SafeSnapshot
+            && ByteEqualRead
+            && ChangedLength
+            && ChangedTimestamp
+            && ChangedDelete
+            && Unavailable
+            && LeaseCap
+            && OldLeaseGeneration
+            && Lifecycle
+            && ProviderRestart
+            && UrlRefresh
+            && SettingsSecretFree
+            && LocalWebOnly
+            && UploadHandlerGate
+            && AbortedUploadRecovery
+            && CustomJoinCode
+            && UiContract;
+    }
+
     private sealed record SettingsMigrationSmokeResult(
         bool Migrated,
         bool LegacyPasswordRestored,
@@ -1330,6 +1992,9 @@ internal static class WindowsSmokeCommand
         bool ConcurrentBusyRejected,
         bool IncomingHidden,
         bool StalePartCleaned,
+        bool RawCancellationCleanup,
+        bool MultipartCancellationCleanup,
+        bool ReceiptNotifications,
         string? Error)
     {
         public bool Succeeded => StoredByteEqual
@@ -1340,7 +2005,24 @@ internal static class WindowsSmokeCommand
             && ConcurrentBusyRejected
             && IncomingHidden
             && StalePartCleaned
+            && RawCancellationCleanup
+            && MultipartCancellationCleanup
+            && ReceiptNotifications
             && string.IsNullOrWhiteSpace(Error);
+    }
+
+    private sealed class SmokeCancelAtEndStream(byte[] content, Action cancel) : MemoryStream(content)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position == Length)
+            {
+                cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return base.ReadAsync(buffer, cancellationToken);
+        }
     }
 
     private sealed record StatusPageSmokeResult(
@@ -1529,6 +2211,98 @@ internal static class WindowsSmokeCommand
         {
             CallCount++;
             return new ShortcutRegistrationResult(Succeeded, Succeeded ? exePath + ".lnk" : null, Error);
+        }
+    }
+
+    private static int RenderMainFormPreview(string outputDirectory)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Directory.CreateDirectory(outputDirectory);
+
+        var tempFile = Path.Combine(outputDirectory, "示例照片.jpg");
+        File.WriteAllBytes(tempFile, [1, 2, 3, 4]);
+        var senderCoordinator = new SenderCoordinator();
+        try
+        {
+            UiStrings.ApplyPreference(UiStrings.Chinese);
+            using var coordinator = new FileExchangeCoordinator(new SynchronizationContext());
+            using var receiverHost = new ReceiverHost(coordinator);
+            var senderBrowser = new Sender.RaopSenderTargetBrowser();
+            var settings = new WindowsReceiverSettings { UiLanguage = UiStrings.Chinese };
+            var notifState = NotificationRegistrationState.NotAttempted(portableMode: false, portableReason: null);
+            coordinator.TryStart([tempFile], allowUploads: true, DateTimeOffset.UtcNow, customJoinCode: "884210");
+            coordinator.TrySendFromPc("https://example.com/demo — 来自电脑的文本消息", DateTimeOffset.UtcNow);
+
+            using var form = new MainForm(
+                coordinator,
+                receiverHost,
+                senderCoordinator,
+                senderBrowser,
+                () => settings,
+                () => notifState,
+                () => Task.FromResult(true),
+                () => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                () => Task.CompletedTask,
+                (_, _) => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                lang =>
+                {
+                    settings = settings with { UiLanguage = lang };
+                    UiStrings.ApplyPreference(lang);
+                    return Task.CompletedTask;
+                },
+                _ => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                () => Task.CompletedTask,
+                () => { },
+                () => { },
+                () => { },
+                () => Task.CompletedTask,
+                () => Task.CompletedTask,
+                () => Task.CompletedTask,
+                () => { },
+                (_, _) => Task.CompletedTask,
+                () => Task.CompletedTask);
+
+            var sampleUrl = "http://192.168.50.194:8080/x/AAECAwQFBgcICQoLDA0ODxAREhMUFRYX/";
+            form.SetPreviewStateForSmoke(sampleUrl, "http://192.168.50.194:8080/", tempFile, ReceiverHostState.Running);
+
+            foreach (var tab in new[] { MainTab.Exchange, MainTab.NowPlaying, MainTab.Settings })
+            {
+                form.ShowTab(tab);
+                Application.DoEvents();
+                using var bitmap = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(bitmap, new Rectangle(0, 0, form.Width, form.Height));
+                bitmap.Save(Path.Combine(outputDirectory, $"{tab}-zh.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+
+            settings = settings with { UiLanguage = UiStrings.English };
+            UiStrings.ApplyPreference(UiStrings.English);
+            foreach (var tab in new[] { MainTab.Exchange, MainTab.Settings })
+            {
+                form.ShowTab(tab);
+                Application.DoEvents();
+                using var bitmap = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(bitmap, new Rectangle(0, 0, form.Width, form.Height));
+                bitmap.Save(Path.Combine(outputDirectory, $"{tab}-en.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+
+            form.CloseForExit();
+            return 0;
+        }
+        finally
+        {
+            UiStrings.ApplyPreference(UiStrings.Auto);
+            senderCoordinator.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
         }
     }
 }

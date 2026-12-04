@@ -52,6 +52,35 @@ public static class ControlSmokeTests
                 && Equals(e.Details.GetValueOrDefault("localAddress"), "10.0.0.10"));
     }
 
+    public static async Task<bool> CachesDacpEndpointUntilSessionChangesAsync()
+    {
+        var logger = new TestStructuredLogger();
+        var firstEndpoint = new DacpRemoteEndpoint(IPAddress.Parse("127.0.0.1"), 3689, "FIRST._dacp._tcp.local.");
+        var secondEndpoint = new DacpRemoteEndpoint(IPAddress.Parse("127.0.0.2"), 3689, "SECOND._dacp._tcp.local.");
+        var resolver = new SequenceDacpRemoteEndpointResolver(firstEndpoint, secondEndpoint);
+        var transport = new RecordingDacpRemoteControlTransport();
+        using var service = new DacpRemoteControlService(IPAddress.Loopback, logger, resolver, transport);
+        var firstSession = new DacpRemoteControlSession("ABCDEF0123456789", "123456789", "127.0.0.1", DateTimeOffset.Now);
+        service.UpdateSession(firstSession);
+
+        var previous = await service.SendCommandAsync(DacpRemoteCommand.Previous).ConfigureAwait(false);
+        var next = await service.SendCommandAsync(DacpRemoteCommand.Next).ConfigureAwait(false);
+
+        service.UpdateSession(firstSession with
+        {
+            ActiveRemote = "987654321",
+            UpdatedAt = DateTimeOffset.Now
+        });
+        var playPause = await service.SendCommandAsync(DacpRemoteCommand.PlayPause).ConfigureAwait(false);
+
+        return previous.Succeeded
+            && next.Succeeded
+            && playPause.Succeeded
+            && resolver.ResolveCalls == 2
+            && transport.Endpoints.SequenceEqual([firstEndpoint, firstEndpoint, secondEndpoint])
+            && transport.ActiveRemoteValues.SequenceEqual(["123456789", "123456789", "987654321"]);
+    }
+
     private sealed class FixedDacpRemoteEndpointResolver(DacpRemoteEndpoint endpoint) : IDacpRemoteEndpointResolver
     {
         public Task<DacpRemoteEndpoint?> ResolveAsync(
@@ -79,12 +108,31 @@ public static class ControlSmokeTests
         }
     }
 
+    private sealed class SequenceDacpRemoteEndpointResolver(params DacpRemoteEndpoint[] endpoints) : IDacpRemoteEndpointResolver
+    {
+        private readonly Queue<DacpRemoteEndpoint> remaining = new(endpoints);
+
+        public int ResolveCalls { get; private set; }
+
+        public Task<DacpRemoteEndpoint?> ResolveAsync(
+            DacpRemoteControlSession session,
+            IPAddress localAddress,
+            CancellationToken cancellationToken)
+        {
+            ResolveCalls++;
+            return Task.FromResult<DacpRemoteEndpoint?>(remaining.Dequeue());
+        }
+    }
+
     private sealed class RecordingDacpRemoteControlTransport : IDacpRemoteControlTransport
     {
         private readonly List<DacpRemoteCommand> commands = [];
+        private readonly List<DacpRemoteEndpoint> endpoints = [];
         private readonly List<string> activeRemoteValues = [];
 
         public IReadOnlyList<DacpRemoteCommand> Commands => commands;
+
+        public IReadOnlyList<DacpRemoteEndpoint> Endpoints => endpoints;
 
         public IReadOnlyList<string> ActiveRemoteValues => activeRemoteValues;
 
@@ -95,6 +143,7 @@ public static class ControlSmokeTests
             CancellationToken cancellationToken)
         {
             commands.Add(command);
+            endpoints.Add(endpoint);
             activeRemoteValues.Add(session.ActiveRemote);
             return Task.FromResult(new DacpRemoteControlHttpResult(Succeeded: true, StatusCode: 204));
         }

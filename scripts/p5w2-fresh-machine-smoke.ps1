@@ -30,6 +30,23 @@ function Assert-UnderDirectory {
     }
 }
 
+function Assert-PublishContentSafe {
+    param(
+        [string]$Path
+    )
+
+    $pathFull = [System.IO.Path]::GetFullPath($Path).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File)
+    $unexpected = @($files | Where-Object {
+        $relativePath = $_.FullName.Substring($pathFull.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+        $_.Extension -notin @(".exe", ".pdb") -or
+        $relativePath -match '(?i)(fixtures?|received|shared|settings|logs?|evidence|\.secrets|token|code|sidecars?)'
+    })
+    if ($unexpected.Count -gt 0) {
+        throw "Published package contains unexpected or sensitive files: $($unexpected.FullName -join ', ')"
+    }
+}
+
 function Assert-IsFreshMachineStage {
     param(
         [string]$TempRoot,
@@ -144,6 +161,7 @@ $managedDlls = @(Get-ChildItem -LiteralPath $PublishDir -Filter "WinAirReceiver*
 if ($managedDlls.Count -gt 0) {
     throw "Release output is not single-file; found managed DLLs: $($managedDlls.Name -join ', ')"
 }
+Assert-PublishContentSafe -Path $PublishDir
 
 $tempRoot = [System.IO.Path]::GetTempPath()
 $stageRoot = Join-Path $tempRoot "WinAirReceiver-p5w2-fresh-machine-smoke-$([Guid]::NewGuid().ToString('N'))"
@@ -219,6 +237,8 @@ try {
             "settingsMigrationSmoke=True",
             "settingsValidationSmoke=True",
             "fileUploadSmoke=True",
+            "fileExchangeSmoke=True",
+            "fileExchangeUploadHandlerGate=True",
             "statusPageSmoke=True",
             "discoveryDiagnosisSmoke=True",
             "settingsResetClearedRaopKey=True",

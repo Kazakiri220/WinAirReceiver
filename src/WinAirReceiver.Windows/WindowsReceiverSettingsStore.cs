@@ -183,6 +183,7 @@ internal sealed class WindowsReceiverSettingsStore
                 ? null
                 : settings.AudioOutputDeviceId,
             FollowDefaultAudioOutputDevice = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId),
+            UiLanguage = NormalizeUiLanguage(settings.UiLanguage),
             LocalWebServiceEnabled = settings.LocalWebServiceEnabled,
             FileUploadEnabled = settings.FileUploadEnabled,
             StatusPageEnabled = settings.StatusPageEnabled,
@@ -349,6 +350,27 @@ internal sealed class WindowsReceiverSettingsStore
 
         changed = !string.Equals(prefix, normalized, StringComparison.Ordinal);
         return normalized;
+    }
+
+    private static string NormalizeUiLanguage(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "auto";
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        {
+            return "zh";
+        }
+
+        if (trimmed.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+        {
+            return "en";
+        }
+
+        return "auto";
     }
 
     private static string? UnprotectPassword(string? plaintext, string? protectedValue)

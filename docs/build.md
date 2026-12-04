@@ -65,6 +65,35 @@ scripts\p1w4-release-smoke.cmd
 
 The default release output is `artifacts\release\win-x64\WinAirReceiver.Windows.exe`.
 
+## P9 File Exchange Smoke
+
+Run the automated P9 preflight from the repository root:
+
+```cmd
+cmd /c scripts\p9-file-exchange-smoke.cmd -NoRestore -PrepareOnly
+```
+
+The default evidence is written to
+`artifacts\p9-file-exchange-evidence\p9-file-exchange-smoke.txt`; the default isolated
+single-file publish directory is `artifacts\p9-file-exchange-publish\win-x64`. To reuse an already
+verified single-file publish, keep the artifact directory under `artifacts` and use an obvious
+placeholder for its path:
+
+```cmd
+cmd /c scripts\p9-file-exchange-smoke.cmd -NoRestore -PrepareOnly -SkipPublish -PublishDir <verified-publish-dir>
+```
+
+The full command is the explicit preflight that keeps the manual gate visible:
+
+```cmd
+cmd /c scripts\p9-file-exchange-smoke.cmd -NoRestore
+```
+
+`-PrepareOnly` can report `PASS` for automated Core/build/publish/Windows-smoke/secret-scan
+evidence, but it does not test phones or a second PC. A full run that skips real-device acceptance
+writes `manualAcceptance=NOT_RUN` and is not a PASS or a release qualification. Do not convert that
+status into a release claim.
+
 ## Release Candidate Verification
 
 P5 release verification runs the Core smoke tests, redirected solution build, single-file Windows publish, smoke from the published executable, diagnostics zip content check, smoke-result field check, release file-shape check, and `git diff --check`.

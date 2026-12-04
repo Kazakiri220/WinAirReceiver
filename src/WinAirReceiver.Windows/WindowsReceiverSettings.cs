@@ -32,6 +32,8 @@ internal sealed record WindowsReceiverSettings
 
     public bool StartReceiverOnLaunch { get; init; } = true;
 
+    public string UiLanguage { get; init; } = "auto";
+
     public bool LocalWebServiceEnabled { get; init; }
 
     public bool FileUploadEnabled { get; init; }

@@ -19,15 +19,37 @@ namespace WinAirReceiver.Windows;
 internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 {
     private readonly object gate = new();
+    private readonly IFileExchangeProvider? fileExchangeProvider;
     private ReceiverRuntime? runtime;
     private Task? runTask;
     private NowPlayingState nowPlaying = NowPlayingState.Empty;
     private DacpRemoteControlStatus remoteControlStatus = DacpRemoteControlStatus.Empty;
     private DateTimeOffset? lastRtpDataActivityAt;
     private PipelineMetricsRecorder? pipelineMetrics;
+    private ReceivedFileInfo? lastReceivedFile;
     private bool disposed;
 
+    public ReceiverHost(IFileExchangeProvider? fileExchangeProvider = null)
+    {
+        this.fileExchangeProvider = fileExchangeProvider;
+    }
+
+    internal IFileExchangeProvider? FileExchangeProvider => fileExchangeProvider;
+
     public event EventHandler? StateChanged;
+
+    public event EventHandler? FileReceived;
+
+    public ReceivedFileInfo? LastReceivedFile
+    {
+        get
+        {
+            lock (gate)
+            {
+                return lastReceivedFile;
+            }
+        }
+    }
 
     public event EventHandler? NowPlayingChanged;
 
@@ -370,12 +392,13 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 : null;
             var metricsRecorder = new PipelineMetricsRecorder();
             IUploadHandler uploadHandler = DisabledUploadHandler.Instance;
-            if (options.LocalWebServiceEnabled && options.FileUploadEnabled)
+            if (ShouldCreateUploadHandler(options.LocalWebServiceEnabled, options.FileUploadEnabled, fileExchangeProvider is not null))
             {
                 uploadHandler = new ReceiveFolderUploadHandler(
                     options.ReceiveFolder ?? WindowsKnownFolders.GetDefaultReceiveFolder(),
                     logger,
-                    options.MaxConcurrentUploads);
+                    options.MaxConcurrentUploads,
+                    onFileReceived: HandleFileReceived);
 
                 var cloudSyncWarning = ReceiveFolderUploadHandler.GetCloudSyncWarning(
                     options.ReceiveFolder ?? WindowsKnownFolders.GetDefaultReceiveFolder());
@@ -409,7 +432,8 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                     options.FileUploadEnabled,
                     options.MaxUploadBytes,
                     statusProvider: new ReceiverLocalWebStatusProvider(this, options),
-                    statusPageEnabled: options.StatusPageEnabled)
+                    statusPageEnabled: options.StatusPageEnabled,
+                    fileExchangeProvider: fileExchangeProvider)
                 : null;
 
             logger.Log("information", LogStages.Startup, "windows_receiver_startup", new Dictionary<string, object?>
@@ -464,6 +488,14 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             logger.Dispose();
             throw;
         }
+    }
+
+    internal static bool ShouldCreateUploadHandler(
+        bool localWebServiceEnabled,
+        bool fileUploadEnabled,
+        bool hasFileExchangeProvider)
+    {
+        return localWebServiceEnabled && (fileUploadEnabled || hasFileExchangeProvider);
     }
 
     private async Task RunRuntimeAsync(ReceiverRuntime runningRuntime)
@@ -548,6 +580,16 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+    }
+
+    internal void HandleFileReceived(ReceivedFileInfo receipt)
+    {
+        lock (gate)
+        {
+            lastReceivedFile = receipt;
+        }
+
+        FileReceived?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnStateChanged()

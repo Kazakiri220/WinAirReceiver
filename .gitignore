@@ -12,6 +12,7 @@ artifacts/
 .vs/
 .vscode/
 .idea/
+docs/临时文档.md
 
 # Logs and local config
 logs/

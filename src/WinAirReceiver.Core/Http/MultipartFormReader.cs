@@ -105,8 +105,7 @@ public static class MultipartFormReader
         }
 
         if (boundary.Length > MaxBoundaryBytes
-            || boundary.Any(static c => c is '\r' or '\n')
-            || boundary.StartsWith("--", StringComparison.Ordinal))
+            || boundary.Any(static c => c is '\r' or '\n'))
         {
             throw new MultipartFormParseException("Multipart boundary is invalid.");
         }

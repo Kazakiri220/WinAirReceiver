@@ -85,7 +85,8 @@ internal static class DiagnosticsLogExporter
             settings.MqttBrokerPort,
             settings.AudioOutputDeviceId,
             settings.FollowDefaultAudioOutputDevice,
-            settings.StartReceiverOnLaunch
+            settings.StartReceiverOnLaunch,
+            settings.UiLanguage
         };
     }
 

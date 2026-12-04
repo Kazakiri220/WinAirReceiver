@@ -47,6 +47,11 @@ public static class FileNameSanitizer
         return sanitized.Length == 0 ? Generate(timestamp, suffix) : sanitized;
     }
 
+    internal static string SanitizeForPresentation(string? suggestedFileName)
+    {
+        return Sanitize(suggestedFileName);
+    }
+
     private static string Sanitize(string? suggestedFileName)
     {
         if (string.IsNullOrWhiteSpace(suggestedFileName))

@@ -1,219 +1,85 @@
 # WinAirReceiver
 
-WinAirReceiver 是一个 Windows 本地局域网 AirPlay 1 / RAOP 音频接收器。它可以让 iPhone/iPad 在系统 AirPlay 音频列表中选择 Windows 电脑，并把声音播放到电脑扬声器。
+**[English](README.md)** · **简体中文**
 
-当前发布版本：`0.3.0`。默认 IPv4 播放路径、P6 文件/可靠性能力与 P7 原生 Windows 体验已经通过自动发布验证、fresh-machine-style smoke，以及发布版 exe 的真实 iPhone/Windows 桌面验证。
+WinAirReceiver 是一款轻量级的 Windows 局域网 **AirPlay 音频接收器 + 跨设备文件与文本互传工具**。无需安装 iTunes、Bonjour 或额外运行库，单文件绿色运行即可让 iPhone / iPad / Mac 将音乐无线播放到电脑扬声器，并通过扫码在同一 Wi-Fi 下快速互传文件与剪贴板文字。
 
-## 运行环境
+---
 
-- Windows 10 2004 / build 19041 或更新版本，`win-x64`。
-- 发布包是 self-contained。运行 `WinAirReceiver.Windows.exe` 不需要单独安装 .NET 运行时。
-- 可用的 Windows 音频输出设备。
-- iPhone/iPad 与 Windows 电脑在同一个本地网络。
-- 本地网络必须允许 multicast/mDNS。发现使用 UDP `5353`。
-- RTSP 默认使用 TCP `5000`。RTP 音频会在播放 SETUP 时分配 UDP 端口。
-- Windows 防火墙需要允许 `WinAirReceiver.Windows.exe` 在专用/本地网络通信。
-- 默认使用内置 RAOP 兼容 key；不需要首次手动配置本地 key 文件。需要时仍可在托盘应用里选择外部 `.b64` key 作为覆盖。不要提交、打印或分享外部 key 文件。
-- 本地文件上传和浏览器状态页默认关闭。需要时在托盘菜单里先启用本地 web service，再分别启用 file upload / status page；上传 MVP 接受带 `Content-Length` 的 raw `PUT /upload`。
-- 原生 Windows 体验包括四种托盘状态、独立 Now Playing 窗口、SMTC 系统媒体浮层、物理媒体键到 iPhone DACP 控制，以及 receiver fault / 异常断开 toast。便携模式不会写入开始菜单快捷方式，因此通知会按设计关闭。
-- 托盘中的 system-audio sender 是实验性预览：已通过 self-target、加密和重传自动测试，但尚未完成 shairport-sync、真实 RAOP 硬件、抓包对照和 30 分钟漂移验证。不要把它视为已发布支持的硬件投送路径。
-- MQTT 事件发布为可选功能；broker 不可用不会影响音频接收。
-- 从源码构建需要 .NET 10 SDK。
+## 核心功能
 
-默认且已验证的路径是 IPv4。IPv6 目前只是显式 opt-in 的 groundwork，不默认启用。
+- **AirPlay 无线听歌**
+  - 让你的 Windows 电脑直接出现在 iPhone / iPad / Mac 的系统「隔空播放（AirPlay）」设备列表中。
+  - 在窗口中实时查看专辑封面与播放进度，联动 Windows 系统媒体控制浮层，并支持用电脑键盘的多媒体按键（上一曲、播放/暂停、下一曲）反向控制手机。
+- **扫码互传文件与文字**
+  - 电脑端一键生成二维码或加入码，iPhone / Android 或另一台电脑直接用系统相机扫码，在浏览器中即可双向收发文件（支持多文件选择与实时上传进度条，单文件最高支持 4 GB）和文本/剪贴板消息，无需安装任何手机端 App。
+- **iPhone「快捷指令」一键传文件**
+  - 可选开启常驻上传通道，搭配 iOS 自带「快捷指令」接入系统分享菜单后，在相册、文件或应用内点「分享 → 传到电脑」即可像隔空投送一样静默直达电脑。
+- **开箱即用与扩展工具**
+  - 绿色单文件运行（支持 Windows 10 2004 及以上 64 位系统），关闭窗口自动驻留系统托盘。
+  - 支持右上角一键切换简体中文 / English，可指定音频输出设备、自定义设备名称和 AirPlay 连接密码。
+  - 提供局域网播放状态网页看板、Home Assistant（MQTT）状态推送、内置网络与防火墙一键检测修复，以及实验性的电脑系统声音反向投送到 AirPlay 音箱。
 
-## 下载或构建发布包
+---
 
-公开发布包只包含：
+## 快速开始
 
-- `WinAirReceiver.Windows.exe`
-- `LICENSE.txt`
-- `README.md`
-- `README.zh-CN.md`
-- `release-notes.md`
+1. 解压发布包（或按下方步骤自行编译），双击运行 `WinAirReceiver.Windows.exe`。
+2. 首次启动如果弹出 Windows 防火墙提示，请勾选允许访问 **专用网络（家庭/局域网）**。
+3. 确保手机与电脑处于同一个 Wi-Fi / 局域网下：
+   - **无线播放音乐**：打开 iPhone 控制中心 → 点击音频卡片右上角的 AirPlay 图标 → 选择你的电脑（默认显示为 `Windows AirPlay`）。
+   - **互传文件与文字**：切换到主窗口 **「互传」** 页，点击 **「开始互传」**（或直接将电脑文件拖入窗口），用手机相机扫描屏幕上的二维码，即可在网页里收发文件、发送文字与复制剪贴板。
+4. 点击窗口右上角关闭按钮时，软件会自动隐藏到系统托盘后台运行；如需完全退出，右键点击右下角托盘图标选择 **「退出」**。
 
-从源码构建本地发布包：
+---
 
-```cmd
-cmd /c scripts\package-release.cmd -NoRestore -Version 0.3.0
+## 进阶用法：配合 iPhone「快捷指令」一键分享传文件
+
+如果你希望不用每次打开浏览器，在 iPhone 相册或文件里点一下「分享」就把文件直接发到电脑，可以按下面步骤配置一次（大约耗时 1 分钟）：
+
+1. **电脑端开启常驻上传**
+   - 切到软件顶部 **「设置」** 页，打开右侧 **「启用快捷指令常驻上传 (/upload)」** 开关。
+   - 记下电脑的局域网 IP（将鼠标悬停在左上角绿色 **「运行中」** 徽标上，或查看 **「互传」** 页左下角状态栏；建议在路由器中为电脑绑定固定局域网 IP）。
+2. **在 iPhone 上创建快捷指令**
+   - 打开 iPhone 自带 **「快捷指令（Shortcuts）」** App，新建快捷指令并命名为 **「传到电脑」**。
+   - 点击底部 `ⓘ` 按钮，打开 **「在共享表单中显示」** 后点完成。
+   - 添加动作 **「重复每一个」**（默认接收「快捷指令输入」），并在「重复每一个」和「结束重复」之间依次添加以下 3 个动作：
+     - **「文本」**：输入 `重复项目`（点选变量将属性改为 **名称**） + 英文句点 `.` + `重复项目`（将属性改为 **文件扩展名**）。
+     - **「URL 编码」**：保持默认「编码」上述文本。
+     - **「获取 URL 内容」**：URL 填写 `http://你的电脑IP:8080/upload?filename=` 后紧跟插入变量 **「URL 编码后的文本」**；展开「显示更多」，将 **方法** 设为 `PUT`，**请求体** 设为 `文件` 并选择变量 **`重复项目`**。
+3. **日常使用**
+   - 在 iPhone 相册、文件 App 或微信文件预览中选择一个或多个文件 → 点系统 **「分享」** → 点击 **「传到电脑」**，文件即会自动保存到电脑设定的接收目录。
+
+> 注意：常驻 `/upload` 接口不设加入码校验，建议仅在受信任的家庭或个人私有局域网中开启。
+
+---
+
+## 常见问题
+
+- **iPhone AirPlay 列表里搜不到电脑？**
+  - 点击软件右上角 **「诊断」** 查看网络检测结果；如果提示缺少 Windows 防火墙规则，可直接点击一键修复防火墙。
+  - 请确认手机和电脑连接在同一个局域网网段内、路由器未开启“AP 隔离（无线客户端隔离）”，且未开启会阻断局域网组播的全局 VPN / 代理模式。
+- **支持手机屏幕镜像或视频投屏吗？**
+  - 不支持。WinAirReceiver 专注于 AirPlay 1（RAOP）无线音频接收与局域网文件/文本互传，不包含屏幕镜像或视频播放功能。
+- **接收的文件和配置保存在哪里？**
+  - 接收目录可在 **「设置」** 页随时查看、打开或更改。配置文件与运行日志默认存放在 `%APPDATA%\WinAirReceiver`；启动程序时附加 `--portable` 参数可将配置直接保存在程序同级便携目录中。
+
+---
+
+## 从源码编译
+
+构建需要安装 **.NET 10 SDK**：
+
+```powershell
+dotnet restore .\WinAirReceiver.sln
+dotnet run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj
+scripts\package-release.cmd -Version 0.3.0
 ```
 
-输出：
+如果系统未全局安装 .NET 10 SDK，仓库内也支持使用本地工具链 `.\.dotnet\dotnet.exe`。
 
-```text
-artifacts\release-package\WinAirReceiver-0.3.0-win-x64.zip
-artifacts\release-package\WinAirReceiver-0.3.0-win-x64-SHA256SUMS.txt
-artifacts\release-package\WinAirReceiver-0.3.0-win-x64-manifest.txt
-```
+---
 
-## 运行接收器
+## 开源协议
 
-1. 解压 `WinAirReceiver-0.3.0-win-x64.zip`。
-2. 运行 `WinAirReceiver.Windows.exe`。
-
-   ```cmd
-   cmd /c .\WinAirReceiver.Windows.exe
-   ```
-
-3. 如果 Windows 防火墙弹窗，允许它访问专用/本地网络。
-4. 首次启动时选择或接受数据目录。默认应用数据目录是 `%APPDATA%\WinAirReceiver`。
-5. 可按需设置：
-   - 接收器名称，
-   - AirPlay 密码，
-   - 输出设备，
-   - 是否跟随 Windows 默认输出设备。
-   - 本地 web service / file upload / status page，
-   - 接收文件夹。
-6. 如果接收器没有运行，从托盘菜单启动。
-7. 在 iPhone/iPad 上打开 AirPlay 音频选择器，选择接收器名称。
-8. 播放音频。
-
-托盘 tooltip/menu 会显示简要播放状态。诊断窗口和诊断导出也在托盘菜单里。
-
-## 日志和诊断
-
-默认设置和日志目录：
-
-```text
-%APPDATA%\WinAirReceiver
-```
-
-运行日志默认保留 5 天，并在日志启动时自动清理更旧的 `winaireceiver-*.jsonl` 文件。
-
-诊断导出会生成 zip，包含：
-
-- 诊断摘要，
-- 发现自诊断（`discovery-diagnosis.json`），
-- 排障提示，
-- 脱敏后的设置，
-- Now Playing 快照，
-- remote-control 快照，
-- 脱敏后的 JSONL 日志。
-
-诊断窗口可以执行 `Check discovery`，并在缺少 Windows 防火墙规则时通过 `Repair firewall` 只提权修复命令本身，添加针对当前 exe 的专用网络入站规则。
-
-程序设计上不会记录 RAOP 私钥材料、解密后的会话 key、AirPlay 密码、完整 Authorization 头或原始封面图片字节。
-
-文件上传使用本地 HTTP raw `PUT /upload`，文件名可通过 percent-encoded UTF-8 的 `X-Filename` header 传入。上传会先写入接收文件夹内隐藏的 `.incoming` staging 目录，flush 后再移动到最终文件名；默认单文件上限 4 GB，硬上限 64 GB，并保留 1 GB 磁盘余量。
-
-状态页提供 `/api/status` 和 `/api/artwork`，展示接收器状态、Now Playing、封面、音量和上传控件。状态 API 不公开发送端 IP、选中的本地地址或原始异常文本。
-
-便携数据目录、开机登录后自启动和无人值守运行说明见 [docs/headless.md](docs/headless.md)。不要把 WinAirReceiver 注册成 Windows Service；它需要交互式用户会话里的音频设备。
-
-## 从源码运行
-
-需要直接从仓库启动托盘程序时，按这一节走，不要先看 release 验证脚本。
-如果只是本地启动应用，不需要先打发布包，也不需要先跑 P5 release 验证脚本。
-
-1. 用 `cmd.exe` 进入仓库根目录：
-
-   ```cmd
-   cd /d "G:\git repositories\WinAirReceiver"
-   ```
-
-2. 确认 .NET 10 SDK 可用。这个仓库可以使用本地 SDK：`.\.dotnet\dotnet.exe`；如果你安装的是全局 SDK，把下面命令里的 `.\.dotnet\dotnet.exe` 换成 `dotnet`。
-
-   ```cmd
-   cmd /c .\.dotnet\dotnet.exe --info
-   ```
-
-3. 首次运行前先 restore。做过这一步后，后面的 `--no-restore` 命令才有意义。
-
-   ```cmd
-   cmd /c .\.dotnet\dotnet.exe restore .\WinAirReceiver.sln
-   ```
-
-4. 从源码启动 Windows 托盘接收器：
-
-   ```cmd
-   cmd /c .\.dotnet\dotnet.exe run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj -- --config-dir artifacts\dev-run
-   ```
-
-   项目路径后面的 `--` 很重要：它后面的参数才会传给 `WinAirReceiver.Windows.exe`。
-
-5. 看系统托盘里的 WinAirReceiver 图标。这个命令会一直运行，直到你从托盘菜单选择 `Exit`。
-6. 如果需要覆盖内置 RAOP 兼容 key，可以点 `Select RAOP key file...`，手动选择本地 `.b64` key 文件。配置了外部 key 后，它必须能成功加载；如果文件缺失或格式错误，请清除该设置以回到内置兼容 key。不要把 key 内容粘贴到命令行里。
-7. 如果 Windows 防火墙弹窗，允许专用/本地网络访问。
-8. 如果接收器还没运行，从托盘菜单启动 receiver。
-9. 在 iPhone/iPad 上打开 AirPlay 音频选择器，选择接收器名称。
-
-按上面的命令运行时，设置和日志会写到 `artifacts\dev-run`。如果想使用正常的 `%APPDATA%\WinAirReceiver` 数据目录，去掉 `-- --config-dir artifacts\dev-run`。
-
-如果只是想跑一个会自动退出的源码 smoke：
-
-```cmd
-cmd /c .\.dotnet\dotnet.exe run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj -- --smoke --config-dir artifacts\readme-source-smoke
-cmd /c type artifacts\readme-source-smoke\smoke-result.txt
-```
-
-## 从源码构建和验证
-
-运行 Core smoke tests：
-
-```cmd
-cmd /c .\.dotnet\dotnet.exe run --project .\tests\WinAirReceiver.Core.Tests\WinAirReceiver.Core.Tests.csproj
-```
-
-构建 solution：
-
-```cmd
-cmd /c .\.dotnet\dotnet.exe build .\WinAirReceiver.sln --no-restore -p:OutDir=artifacts\solution-verify\
-```
-
-运行完整 release 验证：
-
-```cmd
-cmd /c scripts\p5w1-release-verify.cmd -NoRestore
-```
-
-运行 fresh-machine-style release smoke：
-
-```cmd
-cmd /c scripts\p5w2-fresh-machine-smoke.cmd -NoRestore
-```
-
-准备发布版 exe 的 iPhone 播放回归 harness：
-
-```cmd
-cmd /c scripts\p5w3-iphone-playback-regression.cmd -NoRestore -PrepareOnly
-```
-
-## 已知边界
-
-- 仅支持 AirPlay 1 / RAOP 音频。
-- 本地 web service 只用于文件接收和后续状态页，不是网页音频接收端。
-- 不支持 AirPlay 2。
-- 不支持视频播放、屏幕镜像、DRM 播放、网页接收端、云中继、NAT 穿透或远程账号。
-- 同一时间只支持一个活跃发送端。
-- DACP 远程控制依赖发送端广播匹配的 `_dacp._tcp.local.` 服务。
-- Windows 会把物理媒体键交给最近活跃的媒体会话；其他播放器可能获得按键，这是 SMTC 的正常仲裁行为。
-- system-audio sender 仍是实验性预览，外部 RAOP 硬件互操作尚未作为 0.3.0 的完成条件。
-- 路由器 multicast 过滤、公用网络防火墙规则、VPN 或 UDP `5353` 被阻止都可能导致发现失败。
-- Wi-Fi/网络切换可能中断播放。接收器会尽量避免在近期 RTP 活动中误重启，但 iOS 拥有 AirPlay 发送端会话，真实断网后可能需要重新连接。
-- 输出设备物理拔插/重连已有恢复代码，但还不是穷尽硬件压力测试过的能力。
-
-当前发布说明见 [docs/release-notes.md](docs/release-notes.md)。
-
-## 仓库结构
-
-```text
-src/
-  WinAirReceiver.Core/      协议、音频、网络、诊断、播放状态和控制核心。
-  WinAirReceiver.Poc/       命令行 PoC 宿主。
-  WinAirReceiver.Windows/   Windows 托盘宿主。
-
-tests/
-  WinAirReceiver.Core.Tests/
-
-docs/
-  roadmap.md
-  build.md
-  release-notes.md
-  release-packaging.md
-  headless.md
-  legal-notes.md
-```
-
-## 许可证
-
-GPL-3.0-or-later。详见 [LICENSE](LICENSE) 和 [docs/legal-notes.md](docs/legal-notes.md)。
+基于 [GPL-3.0-or-later](LICENSE) 协议开源。

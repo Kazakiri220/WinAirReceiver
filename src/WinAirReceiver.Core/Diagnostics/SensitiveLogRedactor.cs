@@ -180,7 +180,8 @@ public static class SensitiveLogRedactor
             || normalized.Contains("passphrase", StringComparison.Ordinal)
             || normalized.Contains("authorization", StringComparison.Ordinal)
             || normalized.Contains("wwwauthenticate", StringComparison.Ordinal)
-            || normalized.Contains("secret", StringComparison.Ordinal))
+            || normalized.Contains("secret", StringComparison.Ordinal)
+            || normalized.Contains("token", StringComparison.Ordinal))
         {
             return true;
         }
@@ -208,7 +209,20 @@ public static class SensitiveLogRedactor
             or "applechallenge"
             or "appleresponse"
             or "dacpid"
-            or "activeremote";
+            or "activeremote"
+            or "code"
+            or "joincode"
+            or "fileid"
+            or "sessionid"
+            or "shareurl"
+            or "directurl"
+            or "filepath"
+            or "fullpath"
+            or "filename"
+            or "displayname"
+            or "messagetext"
+            or "clipboardtext"
+            or "sharedtext";
     }
 
     private static bool IsSafeDiagnosticKey(string normalized)

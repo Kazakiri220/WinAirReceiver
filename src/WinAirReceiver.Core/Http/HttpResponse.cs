@@ -9,9 +9,16 @@ public sealed record HttpResponse(
     int StatusCode,
     string ReasonPhrase,
     IReadOnlyDictionary<string, string> Headers,
-    byte[] Body)
+    byte[] Body) : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private int disposed;
+
+    internal IHttpResponseBody? StreamingBody { get; init; }
+
+    internal bool SuppressBody { get; init; }
+
+    public long ContentLength => StreamingBody?.Length ?? Body.LongLength;
 
     public static HttpResponse Text(
         int statusCode,
@@ -75,5 +82,32 @@ public sealed record HttpResponse(
             ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
         return new HttpResponse(statusCode, reasonPhrase, responseHeaders, []);
+    }
+
+    public static HttpResponse Stream(
+        int statusCode,
+        string reasonPhrase,
+        IReadOnlyDictionary<string, string>? headers,
+        SharedFileReadLease lease,
+        long start,
+        long length,
+        bool suppressBody = false)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        var responseHeaders = headers is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
+        return new HttpResponse(statusCode, reasonPhrase, responseHeaders, [])
+        {
+            StreamingBody = new FileSliceResponseBody(lease, start, length),
+            SuppressBody = suppressBody
+        };
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        return Interlocked.Exchange(ref disposed, 1) == 0 && StreamingBody is not null
+            ? StreamingBody.DisposeAsync()
+            : ValueTask.CompletedTask;
     }
 }

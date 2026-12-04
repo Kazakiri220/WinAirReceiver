@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -8,14 +9,48 @@ using System.Text;
 using WinAirReceiver.Alac;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Control;
+using WinAirReceiver.Diagnostics;
 using WinAirReceiver.Playback;
 using WinAirReceiver.Raop;
 using WinAirReceiver.Rtsp;
+using WinAirReceiver.Sender;
 
 namespace WinAirReceiver.Core.Tests;
 
 public static class RtspIntegrationSmokeTests
 {
+    public static async Task<bool> ClosesOverflowConnectionWhenRtspCapIsExceededAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, maxConcurrentClients: 1);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var firstClient = new TcpClient();
+            await firstClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+
+            using var overflowClient = new TcpClient();
+            await overflowClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            var overflowClosed = await IsClosedByServerAsync(overflowClient, cancellation.Token).ConfigureAwait(false);
+
+            cancellation.Cancel();
+
+            return overflowClosed
+                && logger.Events.Any(static e => e.Event == "rtsp_connection_cap_exceeded"
+                    && Equals(e.Details.GetValueOrDefault("maxConcurrentClients"), 1));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
     public static async Task<bool> HandlesOptionsSetupAndTeardownAsync()
     {
         var port = GetFreeTcpPort();
@@ -350,9 +385,272 @@ public static class RtspIntegrationSmokeTests
         }
     }
 
+    public static async Task<bool> RecordsRtpPipelinePacketLossAndDecodeMetricsAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var metrics = new PipelineMetricsRecorder();
+        var server = new RtspServer(IPAddress.Loopback, port, logger, pipelineMetricsSink: metrics);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var announce = await SendRequestAsync(stream, CreateAnnounceRequest(1), cancellation.Token).ConfigureAwait(false);
+            var setup = await SendSetupAsync(stream, 2, cancellation.Token).ConfigureAwait(false);
+            await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 3\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+
+            var serverDataPort = ParseTransportPort(setup, "server_port");
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            await udp.SendAsync(CreateRtpPacket([0x00, 0x01, 0x02, 0x03], sequenceNumber: 0xfffe, timestamp: 1000), new IPEndPoint(IPAddress.Loopback, serverDataPort), cancellation.Token).ConfigureAwait(false);
+            await udp.SendAsync(CreateRtpPacket([0x00, 0x01, 0x02, 0x03], sequenceNumber: 0x0000, timestamp: 1352), new IPEndPoint(IPAddress.Loopback, serverDataPort), cancellation.Token).ConfigureAwait(false);
+
+            var recorded = await WaitForConditionAsync(
+                () =>
+                {
+                    var snapshot = metrics.Capture(DateTimeOffset.UtcNow);
+                    return snapshot.PacketsReceived == 2
+                        && snapshot.PacketsLost == 1
+                        && snapshot.DecodeErrors == 2
+                        && snapshot.JitterMilliseconds.HasValue;
+                },
+                cancellation.Token).ConfigureAwait(false);
+
+            cancellation.Cancel();
+            return IsOk(announce) && IsOk(setup) && recorded;
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<bool> RecordsRtpPipelineBufferAndUnderrunMetricsAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var metrics = new PipelineMetricsRecorder();
+        var sink = new DroppingPcmAudioSink();
+        var aesKey = Hex("00112233445566778899aabbccddeeff");
+        var aesIv = Hex("0102030405060708090a0b0c0d0e0f10");
+        var server = new RtspServer(
+            IPAddress.Loopback,
+            port,
+            logger,
+            aesKeyDecryptor: new FixedAesKeyDecryptor(aesKey),
+            audioSink: sink,
+            pipelineMetricsSink: metrics);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            await using var stream = client.GetStream();
+
+            var announce = await SendRequestAsync(
+                stream,
+                CreateAnnounceRequest(1, Convert.ToBase64String(aesIv), Convert.ToBase64String([0x01, 0x02, 0x03])),
+                cancellation.Token).ConfigureAwait(false);
+            var setup = await SendSetupAsync(stream, 2, cancellation.Token).ConfigureAwait(false);
+            await SendRequestAsync(stream, "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 3\r\nSession: test\r\n\r\n", cancellation.Token).ConfigureAwait(false);
+
+            var payload = EncryptRaopPayload(AlacTestFrames.CreateUncompressedStereoFrame((100, -100), (200, -200)), aesKey, aesIv);
+            var serverDataPort = ParseTransportPort(setup, "server_port");
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            await udp.SendAsync(CreateRtpPacket(payload), new IPEndPoint(IPAddress.Loopback, serverDataPort), cancellation.Token).ConfigureAwait(false);
+
+            var recorded = await WaitForConditionAsync(
+                () =>
+                {
+                    var snapshot = metrics.Capture(DateTimeOffset.UtcNow);
+                    return snapshot.PacketsReceived == 1
+                        && snapshot.BufferOccupancyFrames == DroppingPcmAudioSink.PaddingFrames
+                        && snapshot.Underruns == 1
+                        && snapshot.DecodeErrors == 0;
+                },
+                cancellation.Token).ConfigureAwait(false);
+
+            cancellation.Cancel();
+            return IsOk(announce) && IsOk(setup) && recorded;
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+            sink.Dispose();
+        }
+    }
+
+    public static async Task<bool> SendsByteEqualPcmThroughSelfTargetSenderAsync()
+    {
+        const int packetCount = 251;
+        const int framesPerPacket = 352;
+        const int channelCount = 2;
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var metrics = new PipelineMetricsRecorder();
+        var sink = new AggregatingPcmAudioSink(paddingFrames: 6174);
+        var server = new RtspServer(
+            IPAddress.Loopback,
+            port,
+            logger,
+            audioSink: sink,
+            pipelineMetricsSink: metrics);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+            await using var sender = new RaopSenderClient(
+                new RaopSenderTarget(IPAddress.Loopback, port),
+                logger);
+            await sender.ConnectAsync(cancellation.Token).ConfigureAwait(false);
+
+            var pcm = new byte[packetCount * framesPerPacket * channelCount * sizeof(short)];
+            for (var frame = 0; frame < packetCount * framesPerPacket; frame++)
+            {
+                var left = checked((short)((frame % 20_000) - 10_000));
+                var right = checked((short)-left);
+                var offset = frame * channelCount * sizeof(short);
+                BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset, sizeof(short)), left);
+                BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset + sizeof(short), sizeof(short)), right);
+            }
+
+            await sender.SendPcmAsync(pcm, cancellation.Token).ConfigureAwait(false);
+            var received = await WaitForConditionAsync(
+                () => sink.TotalBytes >= pcm.Length,
+                cancellation.Token).ConfigureAwait(false);
+            var receivedPcm = sink.GetPcmBytes();
+            var snapshot = metrics.Capture(DateTimeOffset.UtcNow);
+            var sessionLatency = sender.Session?.AudioLatencyFrames;
+            await sender.StopAsync(cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            return received
+                && sessionLatency == 6174
+                && receivedPcm.SequenceEqual(pcm)
+                && snapshot.PacketsReceived == packetCount
+                && snapshot.PacketsLost == 0
+                && snapshot.DecodeErrors == 0
+                && snapshot.Underruns == 0
+                && snapshot.BufferOccupancyFrames == 6174;
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+            sink.Dispose();
+        }
+    }
+
+    public static async Task<bool> SendsEncryptedPcmThroughSelfTargetSenderAsync()
+    {
+        const int frameCount = 352;
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        var metrics = new PipelineMetricsRecorder();
+        var sink = new AggregatingPcmAudioSink(paddingFrames: 6174);
+        var keyLoad = RaopPrivateKeyLoader.LoadConfiguredOrBundledKeyBlob(configuredPath: null);
+        using var aesKeyDecryptor = new BcryptRaopAesKeyDecryptor(keyLoad.KeyBlob);
+        var server = new RtspServer(
+            IPAddress.Loopback,
+            port,
+            logger,
+            aesKeyDecryptor: aesKeyDecryptor,
+            audioSink: sink,
+            pipelineMetricsSink: metrics);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
+            await using var sender = new RaopSenderClient(
+                new RaopSenderTarget(IPAddress.Loopback, port),
+                logger,
+                options: new RaopSenderClientOptions(EncryptAudio: true));
+            await sender.ConnectAsync(cancellation.Token).ConfigureAwait(false);
+
+            var pcm = new byte[frameCount * 2 * sizeof(short)];
+            for (var frame = 0; frame < frameCount; frame++)
+            {
+                var offset = frame * 2 * sizeof(short);
+                BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset, sizeof(short)), checked((short)frame));
+                BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(offset + sizeof(short), sizeof(short)), checked((short)-frame));
+            }
+
+            await sender.SendPcmAsync(pcm, cancellation.Token).ConfigureAwait(false);
+            var received = await WaitForConditionAsync(() => sink.TotalBytes >= pcm.Length, cancellation.Token).ConfigureAwait(false);
+            var receivedPcm = sink.GetPcmBytes();
+            var snapshot = metrics.Capture(DateTimeOffset.UtcNow);
+            var encryptionEnabled = sender.Session?.EncryptionEnabled == true;
+            await sender.StopAsync(cancellation.Token).ConfigureAwait(false);
+            cancellation.Cancel();
+
+            return received
+                && encryptionEnabled
+                && receivedPcm.SequenceEqual(pcm)
+                && snapshot.PacketsReceived == 1
+                && snapshot.DecodeErrors == 0
+                && snapshot.Underruns == 0
+                && logger.Events.Any(static e => e.Event == "raop_audio_stream_configured"
+                    && Equals(e.Details.GetValueOrDefault("encryptionEnabled"), true)
+                    && Equals(e.Details.GetValueOrDefault("decryptReady"), true));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await IgnoreExpectedShutdownAsync(serverTask).ConfigureAwait(false);
+            sink.Dispose();
+        }
+    }
+
+    public static async Task<bool> ReleasesSenderResourcesWhenTeardownTargetDoesNotRespondAsync()
+    {
+        var port = GetFreeTcpPort();
+        var logger = new TestStructuredLogger();
+        using var listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Start();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var targetTask = RunSilentTeardownTargetAsync(listener, cancellation.Token);
+
+        try
+        {
+            await using var sender = new RaopSenderClient(
+                new RaopSenderTarget(IPAddress.Loopback, port),
+                logger);
+            await sender.ConnectAsync(cancellation.Token).ConfigureAwait(false);
+
+            using var teardownCancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            var stopwatch = Stopwatch.StartNew();
+            await sender.StopAsync(teardownCancellation.Token).ConfigureAwait(false);
+
+            return stopwatch.Elapsed < TimeSpan.FromSeconds(3)
+                && sender.Session is null;
+        }
+        finally
+        {
+            cancellation.Cancel();
+            listener.Stop();
+            await IgnoreExpectedShutdownAsync(targetTask).ConfigureAwait(false);
+        }
+    }
+
     public static async Task<bool> HandlesIpv6LoopbackSetupAndRtpUdpAsync()
     {
-        if (!Socket.OSSupportsIPv6)
+        if (!Socket.OSSupportsIPv6 || !await CanConnectIpv6LoopbackAsync().ConfigureAwait(false))
         {
             return true;
         }
@@ -1004,6 +1302,35 @@ public static class RtspIntegrationSmokeTests
         }
     }
 
+    private static async Task RunSilentTeardownTargetAsync(TcpListener listener, CancellationToken cancellationToken)
+    {
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+        await using var stream = client.GetStream();
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var request = await RtspMessageReader.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+            if (request is null)
+            {
+                return;
+            }
+
+            if (string.Equals(request.Method, "TEARDOWN", StringComparison.OrdinalIgnoreCase))
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var responseHeaders = request.Method switch
+            {
+                "SETUP" => "Transport: RTP/AVP/UDP;unicast;mode=record;server_port=9000;control_port=9001;timing_port=9002\r\nSession: silent-target\r\n",
+                "RECORD" => "Audio-Latency: 1\r\n",
+                _ => string.Empty
+            };
+            var response = $"RTSP/1.0 200 OK\r\n{responseHeaders}Content-Length: 0\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(response), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static int GetFreeTcpPort()
     {
         return GetFreeTcpPort(IPAddress.Loopback);
@@ -1016,6 +1343,31 @@ public static class RtspIntegrationSmokeTests
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
+    }
+
+    private static async Task<bool> CanConnectIpv6LoopbackAsync()
+    {
+        var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+        try
+        {
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new TcpClient(AddressFamily.InterNetworkV6);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await client.ConnectAsync(IPAddress.IPv6Loopback, port, timeout.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AccessDenied
+            or SocketError.AddressNotAvailable
+            or SocketError.NetworkUnreachable
+            or SocketError.HostUnreachable)
+        {
+            return false;
+        }
+        finally
+        {
+            listener.Stop();
+        }
     }
 
     private static async Task WaitForPortAsync(int port, CancellationToken cancellationToken)
@@ -1055,6 +1407,26 @@ public static class RtspIntegrationSmokeTests
         }
 
         return false;
+    }
+
+    private static async Task<bool> IsClosedByServerAsync(TcpClient client, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        var buffer = new byte[1];
+        try
+        {
+            var read = await client.GetStream().ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+            return read == 0;
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 
     private static async Task<bool> WaitForConditionAsync(Func<bool> predicate, CancellationToken cancellationToken)
@@ -1247,17 +1619,18 @@ public static class RtspIntegrationSmokeTests
         return CreateRtpPacket([0x00, 0x01, 0x02, 0x03]);
     }
 
-    private static byte[] CreateRtpPacket(ReadOnlySpan<byte> payload)
+    private static byte[] CreateRtpPacket(
+        ReadOnlySpan<byte> payload,
+        ushort sequenceNumber = 0x1234,
+        uint timestamp = 0x01020304)
     {
         var packet = new byte[12 + payload.Length];
-        ReadOnlySpan<byte> header =
-        [
-            0x80, 0x60, 0x12, 0x34,
-            0x01, 0x02, 0x03, 0x04,
-            0x05, 0x06, 0x07, 0x08
-        ];
-        header.CopyTo(packet);
-        payload.CopyTo(packet.AsSpan(header.Length));
+        packet[0] = 0x80;
+        packet[1] = 0x60;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2, 2), sequenceNumber);
+        BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(4, 4), timestamp);
+        BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(8, 4), 0x05060708);
+        payload.CopyTo(packet.AsSpan(12));
         return packet;
     }
 
@@ -1351,6 +1724,99 @@ public static class RtspIntegrationSmokeTests
     private sealed class FixedAesKeyDecryptor(byte[] aesKey) : IRaopAesKeyDecryptor
     {
         public byte[] DecryptAesKey(ReadOnlySpan<byte> encryptedAesKey) => aesKey.ToArray();
+    }
+
+    private sealed class DroppingPcmAudioSink : IPcmAudioSink
+    {
+        public const int PaddingFrames = 17;
+
+        public string Name => "dropping-test-sink";
+
+        public PcmAudioSinkWriteResult Write(AlacPcmBuffer pcm, RaopAudioFormat format)
+        {
+            return new PcmAudioSinkWriteResult(
+                Accepted: false,
+                FramesSubmitted: 0,
+                BytesSubmitted: 0,
+                FramesDropped: pcm.SampleCount,
+                BytesDropped: pcm.InterleavedLittleEndianBytes.Length,
+                AvailableFrames: 0,
+                PaddingFrames: PaddingFrames,
+                Error: "test_backpressure");
+        }
+
+        public void SetPlaybackVolume(double linearGain, bool muted)
+        {
+        }
+
+        public void Reset()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class AggregatingPcmAudioSink(int paddingFrames) : IPcmAudioSink
+    {
+        private readonly object gate = new();
+        private readonly List<byte> pcmBytes = [];
+
+        public string Name => "aggregating-test-sink";
+
+        public int TotalBytes
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return pcmBytes.Count;
+                }
+            }
+        }
+
+        public byte[] GetPcmBytes()
+        {
+            lock (gate)
+            {
+                return pcmBytes.ToArray();
+            }
+        }
+
+        public PcmAudioSinkWriteResult Write(AlacPcmBuffer pcm, RaopAudioFormat format)
+        {
+            lock (gate)
+            {
+                pcmBytes.AddRange(pcm.InterleavedLittleEndianBytes);
+            }
+
+            return new PcmAudioSinkWriteResult(
+                Accepted: true,
+                FramesSubmitted: pcm.SampleCount,
+                BytesSubmitted: pcm.InterleavedLittleEndianBytes.Length,
+                FramesDropped: 0,
+                BytesDropped: 0,
+                AvailableFrames: 4096,
+                PaddingFrames: paddingFrames,
+                Error: null);
+        }
+
+        public void SetPlaybackVolume(double linearGain, bool muted)
+        {
+        }
+
+        public void Reset()
+        {
+            lock (gate)
+            {
+                pcmBytes.Clear();
+            }
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class RecordingPcmAudioSink : IPcmAudioSink
