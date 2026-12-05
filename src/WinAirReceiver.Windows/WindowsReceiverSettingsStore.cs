@@ -107,12 +107,19 @@ internal sealed class WindowsReceiverSettingsStore
             mqttPassword = null;
         }
 
+        var rawPullKey = UnprotectPassword(settings.ShortcutPullKey, settings.ProtectedShortcutPullKey);
+        var shortcutPullKey = FileExchangeSecrets.IsValidFileId(rawPullKey)
+            ? rawPullKey
+            : (normalized.ShortcutPullEnabled ? FileExchangeSecrets.GenerateFileId() : null);
+
         return normalized with
         {
             AirPlayPassword = password,
             ProtectedAirPlayPassword = protectedPassword,
             MqttPassword = mqttPassword,
-            ProtectedMqttPassword = mqttPassword is null ? null : WindowsDataProtector.ProtectString(mqttPassword)
+            ProtectedMqttPassword = mqttPassword is null ? null : WindowsDataProtector.ProtectString(mqttPassword),
+            ShortcutPullKey = shortcutPullKey,
+            ProtectedShortcutPullKey = shortcutPullKey is null ? null : WindowsDataProtector.ProtectString(shortcutPullKey)
         };
     }
 
@@ -125,12 +132,18 @@ internal sealed class WindowsReceiverSettingsStore
             || string.IsNullOrWhiteSpace(settings.MqttPassword)
             ? null
             : settings.MqttPassword;
+        var rawPullKey = string.IsNullOrWhiteSpace(settings.ShortcutPullKey) ? null : settings.ShortcutPullKey.Trim();
+        var shortcutPullKey = FileExchangeSecrets.IsValidFileId(rawPullKey)
+            ? rawPullKey
+            : (normalized.ShortcutPullEnabled ? FileExchangeSecrets.GenerateFileId() : null);
         return normalized with
         {
             AirPlayPassword = password,
             ProtectedAirPlayPassword = protectedPassword,
             MqttPassword = mqttPassword,
-            ProtectedMqttPassword = mqttPassword is null ? null : WindowsDataProtector.ProtectString(mqttPassword)
+            ProtectedMqttPassword = mqttPassword is null ? null : WindowsDataProtector.ProtectString(mqttPassword),
+            ShortcutPullKey = shortcutPullKey,
+            ProtectedShortcutPullKey = shortcutPullKey is null ? null : WindowsDataProtector.ProtectString(shortcutPullKey)
         };
     }
 
@@ -194,6 +207,9 @@ internal sealed class WindowsReceiverSettingsStore
             UiTheme = NormalizeUiTheme(settings.UiTheme),
             LocalWebServiceEnabled = settings.LocalWebServiceEnabled,
             FileUploadEnabled = settings.FileUploadEnabled,
+            ShortcutPullEnabled = settings.ShortcutPullEnabled,
+            ShortcutPullKey = null,
+            ProtectedShortcutPullKey = null,
             StatusPageEnabled = settings.StatusPageEnabled,
             NotificationFaultEnabled = settings.NotificationFaultEnabled,
             NotificationUnexpectedDisconnectEnabled = settings.NotificationUnexpectedDisconnectEnabled,

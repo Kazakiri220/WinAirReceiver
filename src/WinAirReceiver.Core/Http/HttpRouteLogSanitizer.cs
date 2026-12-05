@@ -38,6 +38,12 @@ public static class HttpRouteLogSanitizer
             }
 
             if (segments.Length > 3
+                && string.Equals(segments[3], "preview", StringComparison.Ordinal))
+            {
+                return "/x/{token}/preview/{fileId}";
+            }
+
+            if (segments.Length > 3
                 && string.Equals(segments[3], "upload", StringComparison.Ordinal))
             {
                 return "/x/{token}/upload";

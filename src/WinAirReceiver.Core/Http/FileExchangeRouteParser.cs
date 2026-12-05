@@ -9,6 +9,7 @@ public enum FileExchangeRouteKind
     State,
     Messages,
     Bundle,
+    Preview,
     File,
     Upload
 }
@@ -102,14 +103,18 @@ public static class FileExchangeRouteParser
         }
 
         if (segments.Length != 6
-            || !string.Equals(segments[3], "files", StringComparison.Ordinal)
+            || !(string.Equals(segments[3], "files", StringComparison.Ordinal)
+                || string.Equals(segments[3], "preview", StringComparison.Ordinal))
             || !FileExchangeSecrets.IsValidFileId(segments[4])
             || !IsValidPresentationName(segments[5], out var presentationName))
         {
             return false;
         }
 
-        route = new FileExchangeRoute(FileExchangeRouteKind.File, token, segments[4], presentationName);
+        var kind = string.Equals(segments[3], "preview", StringComparison.Ordinal)
+            ? FileExchangeRouteKind.Preview
+            : FileExchangeRouteKind.File;
+        route = new FileExchangeRoute(kind, token, segments[4], presentationName);
         return true;
     }
 
@@ -122,6 +127,7 @@ public static class FileExchangeRouteParser
             FileExchangeRouteKind.State => "GET",
             FileExchangeRouteKind.Messages => "POST",
             FileExchangeRouteKind.Bundle => "GET, HEAD",
+            FileExchangeRouteKind.Preview => "GET, HEAD",
             FileExchangeRouteKind.File => "GET, HEAD",
             FileExchangeRouteKind.Upload => "POST",
             _ => string.Empty
@@ -137,6 +143,8 @@ public static class FileExchangeRouteParser
             FileExchangeRouteKind.State => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.Messages => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.Bundle => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase),
+            FileExchangeRouteKind.Preview => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.File => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase),

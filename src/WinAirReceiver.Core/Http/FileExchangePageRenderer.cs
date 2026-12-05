@@ -26,7 +26,7 @@ internal static class FileExchangePageRenderer
         builder.AppendLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
         builder.Append(CultureInfo.InvariantCulture, $"<title>{WebUtility.HtmlEncode(title)}</title>");
         builder.AppendLine("<style>");
-        builder.AppendLine(":root{color-scheme:light dark;--bg:#f4f6f9;--card:#ffffff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#0f766e;--accent2:#0d9488;--soft:#f1f5f9;--pc:#e0f2fe;--pcInk:#075985;--ok:#15803d;--err:#b91c1c}@media(prefers-color-scheme:dark){:root{--bg:#0f1419;--card:#171d24;--ink:#f1f5f9;--muted:#94a3b8;--line:#29323d;--accent:#14b8a6;--accent2:#2dd4bf;--soft:#1e2630;--pc:#0c2d48;--pcInk:#7dd3fc;--ok:#4ade80;--err:#f87171}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}.wrap{max-width:680px;margin:0 auto;padding:16px 14px 40px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.top h1{font-size:20px;margin:0}.top-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.badge{font-size:12px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 10px;white-space:nowrap}.lang{font-size:12px;color:var(--accent);text-decoration:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:4px 10px}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}.card h2{font-size:16px;margin:0 0 12px;display:flex;align-items:center;justify-content:space-between}ul.files{list-style:none;padding:0;margin:0}ul.files li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}ul.files li:last-child{border-bottom:none}.fname{font-weight:500;word-break:break-word}.fsize{display:block;font-size:12px;color:var(--muted)}.btn{display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;padding:9px 14px;background:var(--accent);color:#fff;font:600 14px/1.2 inherit;text-decoration:none;cursor:pointer;white-space:nowrap}.btn:active{opacity:.85}.btn-soft{background:var(--soft);color:var(--ink);border:1px solid var(--line);padding:6px 11px;font-size:13px}.btn:disabled{opacity:.55;cursor:not-allowed}.drop{margin-top:12px;padding:12px;border:1.5px dashed var(--line);border-radius:12px;background:var(--soft)}.drop.over{border-color:var(--accent)}.upload-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}input[type=file],textarea{font:16px/1.45 inherit;color:var(--ink)}input[type=file]{max-width:100%;flex:1 1 200px}textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);resize:vertical;min-height:66px}.prog{height:6px;background:var(--line);border-radius:999px;overflow:hidden;margin-top:10px;display:none}.prog>div{height:100%;width:0;background:var(--accent);transition:width .15s}.status{margin:8px 0 0;font-size:13px;color:var(--muted)}.status.ok{color:var(--ok)}.status.err{color:var(--err)}.msgs{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}.msg{padding:10px 12px;border-radius:12px;background:var(--soft);border:1px solid var(--line)}.msg.pc{background:var(--pc);border-color:transparent}.msg-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:12px;color:var(--muted)}.sender{font-weight:600;color:var(--ink)}.msg.pc .sender{color:var(--pcInk)}.msg-body{margin:0;white-space:pre-wrap;word-break:break-word;font-size:15px}.compose{display:flex;flex-direction:column;gap:8px}.compose-actions{display:flex;justify-content:space-between;align-items:center;gap:10px}.muted{color:var(--muted);font-size:13px;margin:0}");
+        builder.AppendLine(":root{color-scheme:light dark;--bg:#f4f6f9;--card:#ffffff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#0f766e;--accent2:#0d9488;--soft:#f1f5f9;--pc:#e0f2fe;--pcInk:#075985;--ok:#15803d;--err:#b91c1c}@media(prefers-color-scheme:dark){:root{--bg:#0f1419;--card:#171d24;--ink:#f1f5f9;--muted:#94a3b8;--line:#29323d;--accent:#14b8a6;--accent2:#2dd4bf;--soft:#1e2630;--pc:#0c2d48;--pcInk:#7dd3fc;--ok:#4ade80;--err:#f87171}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}.wrap{max-width:680px;margin:0 auto;padding:16px 14px 40px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.top h1{font-size:20px;margin:0}.top-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.badge{font-size:12px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 10px;white-space:nowrap}.lang{font-size:12px;color:var(--accent);text-decoration:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:4px 10px}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}.card h2{font-size:16px;margin:0 0 12px;display:flex;align-items:center;justify-content:space-between}ul.files{list-style:none;padding:0;margin:0}ul.files li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}ul.files li:last-child{border-bottom:none}.fname{font-weight:500;word-break:break-word}.fsize{display:block;font-size:12px;color:var(--muted)}.fbtns{display:flex;align-items:center;gap:8px;flex-shrink:0}.btn{display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:10px;padding:9px 14px;background:var(--accent);color:#fff;font:600 14px/1.2 inherit;text-decoration:none;cursor:pointer;white-space:nowrap}.btn:active{opacity:.85}.btn-soft{background:var(--soft);color:var(--ink);border:1px solid var(--line);padding:6px 11px;font-size:13px}.btn:disabled{opacity:.55;cursor:not-allowed}.drop{margin-top:12px;padding:12px;border:1.5px dashed var(--line);border-radius:12px;background:var(--soft)}.drop.over{border-color:var(--accent)}.upload-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}input[type=file],textarea{font:16px/1.45 inherit;color:var(--ink)}input[type=file]{max-width:100%;flex:1 1 200px}textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);resize:vertical;min-height:66px}.prog{height:6px;background:var(--line);border-radius:999px;overflow:hidden;margin-top:10px;display:none}.prog>div{height:100%;width:0;background:var(--accent);transition:width .15s}.status{margin:8px 0 0;font-size:13px;color:var(--muted)}.status.ok{color:var(--ok)}.status.err{color:var(--err)}.msgs{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}.msg{padding:10px 12px;border-radius:12px;background:var(--soft);border:1px solid var(--line)}.msg.pc{background:var(--pc);border-color:transparent}.msg-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:12px;color:var(--muted)}.sender{font-weight:600;color:var(--ink)}.msg.pc .sender{color:var(--pcInk)}.msg-body{margin:0;white-space:pre-wrap;word-break:break-word;font-size:15px}.compose{display:flex;flex-direction:column;gap:8px}.compose-actions{display:flex;justify-content:space-between;align-items:center;gap:10px}.muted{color:var(--muted);font-size:13px;margin:0}");
         builder.AppendLine("</style></head><body><main class=\"wrap\">");
 
         builder.AppendLine("<header class=\"top\">");
@@ -51,19 +51,25 @@ internal static class FileExchangePageRenderer
                 safeName = "download";
             }
 
-            var href = "/x/"
-                + escapedToken
-                + "/files/"
-                + EscapeSegment(file.FileId)
-                + "/"
-                + EscapeSegment(safeName);
+            var safeFileId = EscapeSegment(file.FileId);
+            var safeSegmentName = EscapeSegment(safeName);
+            var href = "/x/" + escapedToken + "/files/" + safeFileId + "/" + safeSegmentName;
+            var previewHref = "/x/" + escapedToken + "/preview/" + safeFileId + "/" + safeSegmentName;
             builder.Append("<li><div><span class=\"fname\">");
             builder.Append(WebUtility.HtmlEncode(safeName));
             builder.Append("</span><small class=\"fsize\">");
             builder.Append(FormatBytes(file.Length));
-            builder.Append("</small></div><a class=\"btn\" download href=\"");
+            builder.Append("</small></div><div class=\"fbtns\">");
+            if (PreviewContentTypeResolver.CanPreviewInline(safeName))
+            {
+                builder.Append("<a class=\"btn btn-soft\" target=\"_blank\" rel=\"noopener\" href=\"");
+                builder.Append(WebUtility.HtmlEncode(previewHref));
+                builder.Append(CultureInfo.InvariantCulture, $"\">{(zh ? "打开" : "Open")}</a>");
+            }
+
+            builder.Append("<a class=\"btn\" download href=\"");
             builder.Append(WebUtility.HtmlEncode(href));
-            builder.Append(CultureInfo.InvariantCulture, $"\">{(zh ? "下载" : "Download")}</a></li>");
+            builder.Append(CultureInfo.InvariantCulture, $"\">{(zh ? "下载" : "Download")}</a></div></li>");
         }
 
         if (snapshot.Files.Count == 0)
@@ -76,6 +82,11 @@ internal static class FileExchangePageRenderer
         }
 
         builder.AppendLine("</ul>");
+        var tipStyle = snapshot.Files.Count > 0 ? "margin-top:8px" : "margin-top:8px;display:none";
+        var tipText = zh
+            ? "提示：点「打开」可在线浏览图片/文档/音视频（长按图片可存相册）；如需转发文件本体到微信等应用，推荐使用「收电脑文件」快捷指令，或点「下载」后在浏览器地址栏 ↓ 下载项中分享。"
+            : "Tip: Tap Open to view images, docs, or media (long-press images to Save to Photos). To share the actual file to other apps, use the Pull-from-PC Shortcut or tap Download → Safari's ↓ Downloads menu.";
+        builder.Append(CultureInfo.InvariantCulture, $"<p id=\"file-tip\" class=\"muted\" style=\"{tipStyle}\">{WebUtility.HtmlEncode(tipText)}</p>");
 
         if (snapshot.AllowUploads)
         {
@@ -178,6 +189,7 @@ internal static class FileExchangePageRenderer
         var i18n = new
         {
             token = escapedToken,
+            open = zh ? "打开" : "Open",
             dl = zh ? "下载" : "Download",
             noFiles = zh ? "电脑暂未分享文件。" : "Shared list is empty.",
             noMsgs = zh ? "暂无文本消息。" : "No messages yet.",
@@ -227,6 +239,7 @@ document.addEventListener('click',e=>{
 function renderFiles(files){
   const ul=document.getElementById('file-list');if(!ul)return;
   const bbtn=document.getElementById('bundle-btn');if(bbtn)bbtn.style.display=(files&&files.length>=2)?'':'none';
+  const tip=document.getElementById('file-tip');if(tip)tip.style.display=(files&&files.length>0)?'':'none';
   ul.replaceChildren();
   if(!files||files.length===0){
     const li=document.createElement('li');li.className='muted';li.textContent=T.noFiles;ul.appendChild(li);return;
@@ -237,10 +250,17 @@ function renderFiles(files){
     const name=document.createElement('span');name.className='fname';name.textContent=f.displayName;
     const size=document.createElement('small');size.className='fsize';size.textContent=fmtBytes(f.length);
     info.appendChild(name);info.appendChild(size);
+    const btns=document.createElement('div');btns.className='fbtns';
+    const eid=encodeURIComponent(f.fileId),ename=encodeURIComponent(f.displayName);
+    if(f.canPreview){
+      const o=document.createElement('a');o.className='btn btn-soft';o.target='_blank';o.rel='noopener';
+      o.href=base+'/preview/'+eid+'/'+ename;o.textContent=T.open;btns.appendChild(o);
+    }
     const a=document.createElement('a');a.className='btn';a.download='';
-    a.href=base+'/files/'+encodeURIComponent(f.fileId)+'/'+encodeURIComponent(f.displayName);
+    a.href=base+'/files/'+eid+'/'+ename;
     a.textContent=T.dl;
-    li.appendChild(info);li.appendChild(a);ul.appendChild(li);
+    btns.appendChild(a);
+    li.appendChild(info);li.appendChild(btns);ul.appendChild(li);
   }
 }
 function renderMessages(msgs){

@@ -46,6 +46,13 @@ internal sealed record WindowsReceiverSettings
 
     public bool FileUploadEnabled { get; init; }
 
+    public bool ShortcutPullEnabled { get; init; }
+
+    [JsonIgnore]
+    public string? ShortcutPullKey { get; init; }
+
+    public string? ProtectedShortcutPullKey { get; init; }
+
     public bool StatusPageEnabled { get; init; }
 
     public bool NotificationFaultEnabled { get; init; } = true;
@@ -106,7 +113,9 @@ internal sealed record WindowsReceiverSettings
             MaxUploadBytes = MaxUploadBytes <= 0 ? HttpServer.DefaultMaxUploadBytes : Math.Min(MaxUploadBytes, HttpServer.MaxUploadBytesCeiling),
             MaxConcurrentUploads = MaxConcurrentUploads <= 0
                 ? ReceiveFolderUploadHandler.DefaultMaxConcurrentUploads
-                : Math.Min(MaxConcurrentUploads, ReceiveFolderUploadHandler.MaxConcurrentUploadsCeiling)
+                : Math.Min(MaxConcurrentUploads, ReceiveFolderUploadHandler.MaxConcurrentUploadsCeiling),
+            ShortcutPullEnabled = ShortcutPullEnabled,
+            ShortcutPullKey = string.IsNullOrWhiteSpace(ShortcutPullKey) ? null : ShortcutPullKey
         };
     }
 }

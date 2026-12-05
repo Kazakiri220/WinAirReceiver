@@ -37,4 +37,8 @@ public sealed record ReceiverOptions
     public long MaxUploadBytes { get; init; } = HttpServer.DefaultMaxUploadBytes;
 
     public int MaxConcurrentUploads { get; init; } = 3;
+
+    public bool ShortcutPullEnabled { get; init; }
+
+    public string? ShortcutPullKey { get; init; }
 }

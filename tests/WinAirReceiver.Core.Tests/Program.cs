@@ -92,6 +92,8 @@ var tests = new (string Name, Func<Task<bool>> Run)[]
     ("P9 WebLanguage Accept-Language and query override", () => Task.FromResult(FileExchangeSmokeTests.WebLanguageDetectsAcceptLanguageAndQueryOverride())),
     ("P9 exchange messages and state roundtrip", P9Week4SmokeTests.ExchangeMessagesAndStateRoundTripSafelyAsync),
     ("P9 exchange zip bundle download", P9Week4SmokeTests.BundleZipStreamsMultipleFilesWithinLeaseCapAsync),
+    ("P9 exchange inline preview route", P9Week4SmokeTests.PreviewRouteServesInlineMediaAndBlocksExecutableTypesAsync),
+    ("P9 shortcut pull endpoint", P9Week4SmokeTests.ShortcutPullRedirectsWithValidKeyAndRedactsSecretsAsync),
     ("P9 W5 join secret log boundary", P9Week5SmokeTests.SuccessfulJoinKeepsKnownSecretsOutOfJsonLogsAsync),
     ("P9 W5 active HTTP mDNS metadata boundary", () => Task.FromResult(P9Week5SmokeTests.ActiveHttpAdvertisementContainsOnlyBaseMetadata())),
     ("P9 W5 TCP disconnect lease recovery", P9Week5SmokeTests.DisconnectingDownloadsReleaseLeasesAndKeepListenerUsableAsync),

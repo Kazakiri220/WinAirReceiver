@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Control;
 using WinAirReceiver.Diagnostics;
+using WinAirReceiver.Http;
 using WinAirReceiver.Network;
 using WinAirReceiver.Sender;
 using WinAirReceiver.Windows.FileExchange;
@@ -570,6 +571,42 @@ internal sealed class TrayApplicationContext : ApplicationContext
         ShowCloudSyncWarningIfNeeded();
     }
 
+    private async Task SetShortcutPullAsync(bool enabled)
+    {
+        var key = FileExchangeSecrets.IsValidFileId(settings.ShortcutPullKey)
+            ? settings.ShortcutPullKey
+            : FileExchangeSecrets.GenerateFileId();
+        var updated = enabled && !settings.LocalWebServiceEnabled
+            ? settings with { LocalWebServiceEnabled = true, ShortcutPullEnabled = true, ShortcutPullKey = key }
+            : settings with { ShortcutPullEnabled = enabled, ShortcutPullKey = key };
+        if (updated == settings)
+        {
+            return;
+        }
+
+        settings = settingsStore.Save(updated);
+        await RestartReceiverIfNeededAsync().ConfigureAwait(true);
+        UpdateMenu();
+    }
+
+    private async Task<string> EnsureShortcutPullKeyAsync()
+    {
+        if (FileExchangeSecrets.IsValidFileId(settings.ShortcutPullKey))
+        {
+            return settings.ShortcutPullKey!;
+        }
+
+        var key = FileExchangeSecrets.GenerateFileId();
+        settings = settingsStore.Save(settings with { ShortcutPullKey = key });
+        if (settings.ShortcutPullEnabled)
+        {
+            await RestartReceiverIfNeededAsync().ConfigureAwait(true);
+        }
+
+        UpdateMenu();
+        return key;
+    }
+
     private async Task SetStatusPageAsync(bool enabled)
     {
         var updated = enabled && !settings.LocalWebServiceEnabled
@@ -827,6 +864,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 WindowsStartupRegistrar.IsEnabled,
                 SetRunAtLoginAsync,
                 SetPersistentUploadAsync,
+                SetShortcutPullAsync,
+                EnsureShortcutPullKeyAsync,
                 SetStatusPageAsync,
                 ChangeReceiveFolderAsync,
                 () => OpenPath(settings.ReceiveFolder),

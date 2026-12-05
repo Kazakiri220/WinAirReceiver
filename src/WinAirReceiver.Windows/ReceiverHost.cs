@@ -489,7 +489,9 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                     options.MaxUploadBytes,
                     statusProvider: new ReceiverLocalWebStatusProvider(this, options),
                     statusPageEnabled: options.StatusPageEnabled,
-                    fileExchangeProvider: fileExchangeProvider)
+                    fileExchangeProvider: fileExchangeProvider,
+                    shortcutPullEnabled: options.ShortcutPullEnabled,
+                    shortcutPullKey: options.ShortcutPullKey)
                 : null;
 
             logger.Log("information", LogStages.Startup, "windows_receiver_startup", new Dictionary<string, object?>

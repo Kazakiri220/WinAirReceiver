@@ -25,6 +25,8 @@ public sealed class HttpServer
     private readonly ILocalWebStatusProvider? statusProvider;
     private readonly long maxUploadBytes;
     private readonly int maxConcurrentClients;
+    private readonly bool shortcutPullEnabled;
+    private readonly string? shortcutPullKey;
 
     public HttpServer(
         IPAddress localAddress,
@@ -36,7 +38,9 @@ public sealed class HttpServer
         int maxConcurrentClients = DefaultMaxConcurrentClients,
         ILocalWebStatusProvider? statusProvider = null,
         bool statusPageEnabled = false,
-        IFileExchangeProvider? fileExchangeProvider = null)
+        IFileExchangeProvider? fileExchangeProvider = null,
+        bool shortcutPullEnabled = false,
+        string? shortcutPullKey = null)
     {
         if (port is <= 0 or > 65535)
         {
@@ -63,6 +67,8 @@ public sealed class HttpServer
         this.statusProvider = statusProvider;
         this.maxUploadBytes = maxUploadBytes;
         this.maxConcurrentClients = maxConcurrentClients;
+        this.shortcutPullEnabled = shortcutPullEnabled;
+        this.shortcutPullKey = shortcutPullKey;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -259,6 +265,11 @@ public sealed class HttpServer
             return await HandleUploadRequestAsync(request, stream, remoteIp, cancellationToken).ConfigureAwait(false);
         }
 
+        if (string.Equals(request.Path, "/shortcut/pull", StringComparison.Ordinal))
+        {
+            return HandleShortcutPullRequest(request);
+        }
+
         if (fileExchangeProvider is not null
             && FileExchangeRouteParser.TryParsePath(request.Path, out var exchangeRoute))
         {
@@ -277,7 +288,8 @@ public sealed class HttpServer
                 FileExchangeRouteKind.State => HandleExchangeStateRequest(exchangeRoute, DateTimeOffset.UtcNow),
                 FileExchangeRouteKind.Messages => await HandleExchangeMessageRequestAsync(request, stream, exchangeRoute, remoteIp, cancellationToken).ConfigureAwait(false),
                 FileExchangeRouteKind.Bundle => await HandleExchangeBundleRequestAsync(request, exchangeRoute, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false),
-                FileExchangeRouteKind.File => await HandleExchangeFileRequestAsync(request, exchangeRoute, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false),
+                FileExchangeRouteKind.Preview => await HandleExchangeFileRequestAsync(request, exchangeRoute, DateTimeOffset.UtcNow, inlinePreview: true, cancellationToken).ConfigureAwait(false),
+                FileExchangeRouteKind.File => await HandleExchangeFileRequestAsync(request, exchangeRoute, DateTimeOffset.UtcNow, inlinePreview: false, cancellationToken).ConfigureAwait(false),
                 FileExchangeRouteKind.Upload => await HandleExchangeUploadRequestAsync(request, stream, exchangeRoute, remoteIp, cancellationToken).ConfigureAwait(false),
                 _ => ExchangeNotFoundResponse()
             };
@@ -353,7 +365,8 @@ public sealed class HttpServer
                 {
                     fileId = file.FileId,
                     displayName = safeName,
-                    length = file.Length
+                    length = file.Length,
+                    canPreview = PreviewContentTypeResolver.CanPreviewInline(safeName)
                 };
             }).ToArray(),
             messages = snapshot.Messages.Select(static message => new
@@ -750,6 +763,7 @@ public sealed class HttpServer
         HttpRequest request,
         FileExchangeRoute route,
         DateTimeOffset now,
+        bool inlinePreview,
         CancellationToken cancellationToken)
     {
         FileExchangeSnapshot? snapshot;
@@ -839,8 +853,18 @@ public sealed class HttpServer
         }
 
         var headers = ExchangeHeaders();
-        headers["Content-Type"] = "application/octet-stream";
-        headers["Content-Disposition"] = ContentDispositionFormatter.Format(lease.DisplayName);
+        if (inlinePreview && PreviewContentTypeResolver.TryResolveInlineContentType(lease.DisplayName, out var previewContentType))
+        {
+            headers["Content-Type"] = previewContentType;
+            headers["Content-Disposition"] = ContentDispositionFormatter.FormatInline(lease.DisplayName);
+            headers["X-Frame-Options"] = "SAMEORIGIN";
+            headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox";
+        }
+        else
+        {
+            headers["Content-Type"] = "application/octet-stream";
+            headers["Content-Disposition"] = ContentDispositionFormatter.Format(lease.DisplayName);
+        }
         headers["Accept-Ranges"] = "bytes";
         headers["Last-Modified"] = lease.LastWriteTimeUtc.ToUniversalTime().ToString("R", CultureInfo.InvariantCulture);
         if (range.Kind == HttpByteRangeKind.Partial)
@@ -1032,6 +1056,85 @@ public sealed class HttpServer
         });
     }
 
+    private HttpResponse HandleShortcutPullRequest(HttpRequest request)
+    {
+        if (!(string.Equals(request.Method, "GET", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase)))
+        {
+            return HttpResponse.Text(405, "Method Not Allowed", "Method not allowed.", new Dictionary<string, string>
+            {
+                ["Allow"] = "GET, HEAD"
+            });
+        }
+
+        var expectedKey = shortcutPullKey;
+        if (!shortcutPullEnabled
+            || string.IsNullOrEmpty(expectedKey)
+            || !FileExchangeSecrets.IsValidFileId(expectedKey)
+            || fileExchangeProvider is null)
+        {
+            return HttpResponse.Text(
+                403,
+                "Forbidden",
+                "Shortcut file pull is disabled. Enable it in WinAirReceiver Settings first.",
+                ExchangeHeaders());
+        }
+
+        var providedKey = TryGetQueryValue(request.Query, "key");
+        if (string.IsNullOrEmpty(providedKey)
+            || !FileExchangeSecrets.IsValidFileId(providedKey)
+            || !CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(providedKey),
+                Encoding.ASCII.GetBytes(expectedKey)))
+        {
+            return HttpResponse.Text(
+                403,
+                "Forbidden",
+                "Invalid or missing shortcut key.",
+                ExchangeHeaders());
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var activeToken = fileExchangeProvider.TryGetActiveDirectToken(now);
+        var snapshot = activeToken is null ? null : fileExchangeProvider.TryGetSnapshot(activeToken, now);
+        if (activeToken is null || snapshot is null || snapshot.Files.Count == 0)
+        {
+            return HttpResponse.Text(
+                404,
+                "Not Found",
+                "电脑端当前没有待接收的文件：请先在电脑 WinAirReceiver「互传」页添加文件或按 Ctrl+V 粘贴截图/文件后再试。\nNo files are currently shared on PC.",
+                ExchangeHeaders());
+        }
+
+        var escapedToken = Uri.EscapeDataString(activeToken);
+        string location;
+        if (snapshot.Files.Count == 1)
+        {
+            var file = snapshot.Files[0];
+            var safeName = FileNameSanitizer.SanitizeForPresentation(file.DisplayName);
+            if (safeName.Length == 0)
+            {
+                safeName = "download";
+            }
+
+            location = string.Concat(
+                "/x/",
+                escapedToken,
+                "/files/",
+                Uri.EscapeDataString(file.FileId),
+                "/",
+                Uri.EscapeDataString(safeName));
+        }
+        else
+        {
+            location = string.Concat("/x/", escapedToken, "/bundle.zip");
+        }
+
+        var headers = ExchangeHeaders();
+        headers["Location"] = location;
+        return HttpResponse.Empty(302, "Found", headers);
+    }
+
     private async Task<HttpResponse> HandleRawUploadRequestAsync(
         HttpRequest request,
         Stream stream,
@@ -1212,11 +1315,21 @@ public sealed class HttpServer
             return PercentDecode(header);
         }
 
-        foreach (var part in request.Query.Split('&', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        return TryGetQueryValue(request.Query, "filename");
+    }
+
+    private static string? TryGetQueryValue(string query, string keyName)
+    {
+        if (string.IsNullOrEmpty(query))
+        {
+            return null;
+        }
+
+        foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var equals = part.IndexOf('=');
             var name = equals < 0 ? part : part[..equals];
-            if (!string.Equals(PercentDecode(name), "filename", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(PercentDecode(name), keyName, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

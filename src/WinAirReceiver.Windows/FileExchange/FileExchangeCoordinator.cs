@@ -362,6 +362,27 @@ internal sealed class FileExchangeCoordinator : IFileExchangeProvider, IDisposab
         }
     }
 
+    public string? TryGetActiveDirectToken(DateTimeOffset now)
+    {
+        var session = GetActiveSession(now, token: null, out var expired);
+        if (expired)
+        {
+            RaiseStateChanged();
+        }
+
+        if (session is null)
+        {
+            return null;
+        }
+
+        lock (gate)
+        {
+            return ReferenceEquals(current, session) && now < session.ExpiresAt
+                ? session.Token
+                : null;
+        }
+    }
+
     public FileExchangeSnapshot? TryGetSnapshot(string token, DateTimeOffset now)
     {
         var session = GetActiveSession(now, token, out var expired);

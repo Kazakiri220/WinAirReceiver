@@ -496,6 +496,174 @@ public static class P9Week4SmokeTests
             }).ConfigureAwait(false);
     }
 
+    public static async Task<bool> PreviewRouteServesInlineMediaAndBlocksExecutableTypesAsync()
+    {
+        const string photoId = "bbbbbbbbbbbbbb01";
+        const string htmlId = "bbbbbbbbbbbbbb02";
+        const string svgId = "bbbbbbbbbbbbbb03";
+        var photoData = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        var htmlData = Encoding.UTF8.GetBytes("<script>alert(1)</script>");
+        var svgData = Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+        var provider = new BundleTestExchangeProvider(
+        [
+            (photoId, "photo.png", photoData),
+            (htmlId, "attack.html", htmlData),
+            (svgId, "attack.svg", svgData)
+        ]);
+        var sanitizedRoute = HttpRouteLogSanitizer.Sanitize($"/x/{Token}/preview/{photoId}/photo.png?extra=1");
+
+        return await WithServerAsync(
+            provider,
+            new TestMultipartHandler(),
+            fileUploadEnabled: false,
+            async port =>
+            {
+                var okPhoto = await SendAsync(
+                    port,
+                    "GET",
+                    $"/x/{Token}/preview/{photoId}/photo.png",
+                    [],
+                    []).ConfigureAwait(false);
+                var rangePhoto = await SendAsync(
+                    port,
+                    "GET",
+                    $"/x/{Token}/preview/{photoId}/photo.png",
+                    [("Range", "bytes=0-3")],
+                    []).ConfigureAwait(false);
+                var blockedHtml = await SendAsync(
+                    port,
+                    "GET",
+                    $"/x/{Token}/preview/{htmlId}/attack.html",
+                    [],
+                    []).ConfigureAwait(false);
+                var blockedSvg = await SendAsync(
+                    port,
+                    "GET",
+                    $"/x/{Token}/preview/{svgId}/attack.svg",
+                    [],
+                    []).ConfigureAwait(false);
+                var page = await SendAsync(port, "GET", $"/x/{Token}/", [], []).ConfigureAwait(false);
+                var state = await SendAsync(port, "GET", $"/x/{Token}/state", [], []).ConfigureAwait(false);
+
+                return sanitizedRoute == "/x/{token}/preview/{fileId}"
+                    && okPhoto.StatusCode == 200
+                    && okPhoto.Header("Content-Type") == "image/png"
+                    && okPhoto.Header("Content-Disposition")?.StartsWith("inline;", StringComparison.Ordinal) == true
+                    && okPhoto.Header("Content-Security-Policy")?.Contains("sandbox", StringComparison.Ordinal) == true
+                    && okPhoto.Body.SequenceEqual(photoData)
+                    && rangePhoto.StatusCode == 206
+                    && rangePhoto.Header("Content-Type") == "image/png"
+                    && rangePhoto.Body.SequenceEqual(photoData.AsSpan(0, 4).ToArray())
+                    && blockedHtml.StatusCode == 200
+                    && blockedHtml.Header("Content-Type") == "application/octet-stream"
+                    && blockedHtml.Header("Content-Disposition")?.StartsWith("attachment;", StringComparison.Ordinal) == true
+                    && blockedSvg.StatusCode == 200
+                    && blockedSvg.Header("Content-Type") == "application/octet-stream"
+                    && blockedSvg.Header("Content-Disposition")?.StartsWith("attachment;", StringComparison.Ordinal) == true
+                    && page.BodyText.Contains($"/x/{Token}/preview/{photoId}/photo.png", StringComparison.Ordinal)
+                    && !page.BodyText.Contains($"/x/{Token}/preview/{htmlId}/attack.html", StringComparison.Ordinal)
+                    && !page.BodyText.Contains($"/x/{Token}/preview/{svgId}/attack.svg", StringComparison.Ordinal)
+                    && state.BodyText.Contains("\"canPreview\":true", StringComparison.Ordinal)
+                    && state.BodyText.Contains("\"canPreview\":false", StringComparison.Ordinal);
+            }).ConfigureAwait(false);
+    }
+
+    public static async Task<bool> ShortcutPullRedirectsWithValidKeyAndRedactsSecretsAsync()
+    {
+        const string pullKey = "0123456789abcdef";
+        var docBytes = Encoding.UTF8.GetBytes("hello shortcut document");
+        var secondBytes = new byte[] { 1, 2, 3, 4 };
+        var singleProvider = new ShortcutPullTestProvider([("cccccccccccccc01", "报告.docx", docBytes)]);
+        var emptyProvider = new ShortcutPullTestProvider([]);
+        var multiProvider = new ShortcutPullTestProvider(
+        [
+            ("cccccccccccccc01", "a.txt", docBytes),
+            ("cccccccccccccc02", "b.bin", secondBytes)
+        ]);
+        var sanitizedRoute = HttpRouteLogSanitizer.Sanitize($"/shortcut/pull?key={pullKey}");
+
+        // 1. Disabled returns 403 even with valid key.
+        var disabled = await WithServerAsync(
+            singleProvider,
+            new TestMultipartHandler(),
+            fileUploadEnabled: false,
+            async port => await SendAsync(port, "GET", $"/shortcut/pull?key={pullKey}", [], []).ConfigureAwait(false),
+            shortcutPullEnabled: false,
+            shortcutPullKey: pullKey).ConfigureAwait(false);
+
+        // 2. Missing/wrong key returns 403; empty queue returns 404; valid single file returns 302 and follows cleanly; logs stay secret-free.
+        var singleLogger = new TestStructuredLogger();
+        var singleOk = await WithServerAsync(
+            singleProvider,
+            new TestMultipartHandler(),
+            fileUploadEnabled: false,
+            async port =>
+            {
+                var wrongKey = await SendAsync(port, "GET", "/shortcut/pull?key=wrongkeywrongkey", [], []).ConfigureAwait(false);
+                var missingKey = await SendAsync(port, "GET", "/shortcut/pull", [], []).ConfigureAwait(false);
+                var redirect = await SendAsync(port, "GET", $"/shortcut/pull?key={pullKey}", [], []).ConfigureAwait(false);
+                var expectedLocation = $"/x/{Token}/files/cccccccccccccc01/%E6%8A%A5%E5%91%8A.docx";
+
+                using var client = new HttpClient();
+                using var followed = await client.GetAsync($"http://127.0.0.1:{port}/shortcut/pull?key={pullKey}").ConfigureAwait(false);
+                var downloaded = await followed.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                var disposition = followed.Content.Headers.TryGetValues("Content-Disposition", out var dispVals)
+                    ? string.Join(";", dispVals)
+                    : string.Empty;
+
+                return wrongKey.StatusCode == 403
+                    && missingKey.StatusCode == 403
+                    && redirect.StatusCode == 302
+                    && redirect.Header("Location") == expectedLocation
+                    && followed.StatusCode == HttpStatusCode.OK
+                    && downloaded.SequenceEqual(docBytes)
+                    && disposition.Contains("%E6%8A%A5%E5%91%8A.docx", StringComparison.Ordinal);
+            },
+            logger: singleLogger,
+            shortcutPullEnabled: true,
+            shortcutPullKey: pullKey).ConfigureAwait(false);
+
+        var logs = string.Join('\n', singleLogger.Events.Select(WinAirReceiver.Diagnostics.JsonLineLogFormatter.Format));
+
+        // 3. Empty file list returns 404.
+        var emptyResp = await WithServerAsync(
+            emptyProvider,
+            new TestMultipartHandler(),
+            fileUploadEnabled: false,
+            async port => await SendAsync(port, "GET", $"/shortcut/pull?key={pullKey}", [], []).ConfigureAwait(false),
+            shortcutPullEnabled: true,
+            shortcutPullKey: pullKey).ConfigureAwait(false);
+
+        // 4. Multiple files redirect to /bundle.zip and follow to valid zip archive.
+        var multiOk = await WithServerAsync(
+            multiProvider,
+            new TestMultipartHandler(),
+            fileUploadEnabled: false,
+            async port =>
+            {
+                var redirect = await SendAsync(port, "GET", $"/shortcut/pull?key={pullKey}", [], []).ConfigureAwait(false);
+                using var client = new HttpClient();
+                using var zipResponse = await client.GetAsync($"http://127.0.0.1:{port}/shortcut/pull?key={pullKey}").ConfigureAwait(false);
+                var zipBytes = await zipResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                await using var ms = new MemoryStream(zipBytes);
+                using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
+                return redirect.StatusCode == 302
+                    && redirect.Header("Location") == $"/x/{Token}/bundle.zip"
+                    && zipResponse.StatusCode == HttpStatusCode.OK
+                    && archive.Entries.Count == 2;
+            },
+            shortcutPullEnabled: true,
+            shortcutPullKey: pullKey).ConfigureAwait(false);
+
+        return sanitizedRoute == "/shortcut/pull"
+            && disabled.StatusCode == 403
+            && singleOk
+            && emptyResp.StatusCode == 404
+            && multiOk
+            && !logs.Contains(pullKey, StringComparison.Ordinal)
+            && !logs.Contains(Token, StringComparison.Ordinal);
+    }
+
     private static async Task<WireResponse> SendWithNewServerAsync(
         IFileExchangeProvider provider,
         IUploadHandler handler,
@@ -515,7 +683,9 @@ public static class P9Week4SmokeTests
         bool fileUploadEnabled,
         Func<int, Task<T>> action,
         TestStructuredLogger? logger = null,
-        long maxUploadBytes = HttpServer.DefaultMaxUploadBytes)
+        long maxUploadBytes = HttpServer.DefaultMaxUploadBytes,
+        bool shortcutPullEnabled = false,
+        string? shortcutPullKey = null)
     {
         var port = GetFreeTcpPort();
         logger ??= new TestStructuredLogger();
@@ -526,7 +696,10 @@ public static class P9Week4SmokeTests
             handler,
             fileUploadEnabled,
             maxUploadBytes: maxUploadBytes,
-            fileExchangeProvider: provider);
+            statusPageEnabled: false,
+            fileExchangeProvider: provider,
+            shortcutPullEnabled: shortcutPullEnabled,
+            shortcutPullKey: shortcutPullKey);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var serverTask = server.RunAsync(cancellation.Token);
         try
@@ -757,6 +930,21 @@ public static class P9Week4SmokeTests
             }
             while (Interlocked.CompareExchange(ref target, value, observed) != observed);
         }
+    }
+
+    private sealed class ShortcutPullTestProvider((string Id, string Name, byte[] Data)[] items) : IFileExchangeProvider
+    {
+        private readonly BundleTestExchangeProvider inner = new(items);
+
+        public string? TryGetActiveDirectToken(DateTimeOffset now) => Token;
+
+        public FileExchangeSnapshot? TryGetSnapshot(string token, DateTimeOffset now) => inner.TryGetSnapshot(token, now);
+
+        public ValueTask<FileExchangeOpenResult> OpenReadAsync(string token, string fileId, DateTimeOffset now, CancellationToken cancellationToken) =>
+            inner.OpenReadAsync(token, fileId, now, cancellationToken);
+
+        public JoinCodeRedemptionResult RedeemJoinCode(string code, string? remoteIp, DateTimeOffset now) =>
+            inner.RedeemJoinCode(code, remoteIp, now);
     }
 
     private sealed class TestMultipartHandler : IUploadHandler, IMultipartUploadHandler

@@ -6,7 +6,13 @@ namespace WinAirReceiver.Http;
 
 public static class ContentDispositionFormatter
 {
-    public static string Format(string? displayName)
+    public static string Format(string? displayName) =>
+        FormatWithType("attachment", displayName);
+
+    public static string FormatInline(string? displayName) =>
+        FormatWithType("inline", displayName);
+
+    private static string FormatWithType(string dispositionType, string? displayName)
     {
         var safeName = FileNameSanitizer.SanitizeForPresentation(displayName);
         if (safeName.Length == 0)
@@ -15,7 +21,7 @@ public static class ContentDispositionFormatter
         }
 
         var fallback = CreateAsciiFallback(safeName);
-        return $"attachment; filename=\"{fallback}\"; filename*=UTF-8''{Encode5987(safeName)}";
+        return $"{dispositionType}; filename=\"{fallback}\"; filename*=UTF-8''{Encode5987(safeName)}";
     }
 
     private static string CreateAsciiFallback(string value)

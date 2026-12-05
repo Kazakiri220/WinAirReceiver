@@ -28,6 +28,8 @@ public interface IFileExchangeProvider
         string token,
         string text,
         DateTimeOffset now) => FileExchangeMessageResult.Failure(FileExchangeMessageStatus.Unavailable);
+
+    string? TryGetActiveDirectToken(DateTimeOffset now) => null;
 }
 
 public enum SharedMessageSender

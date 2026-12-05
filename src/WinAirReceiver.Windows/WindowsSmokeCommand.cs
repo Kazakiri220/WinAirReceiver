@@ -2277,6 +2277,8 @@ internal static class WindowsSmokeCommand
                 },
                 _ => Task.CompletedTask,
                 _ => Task.CompletedTask,
+                () => Task.FromResult("0123456789abcdef"),
+                _ => Task.CompletedTask,
                 () => Task.CompletedTask,
                 () => { },
                 () => { },

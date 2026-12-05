@@ -63,6 +63,8 @@ internal static class DiagnosticsLogExporter
             settings.RtspPort,
             settings.LocalWebServiceEnabled,
             settings.FileUploadEnabled,
+            settings.ShortcutPullEnabled,
+            ShortcutPullKeyProtected = !string.IsNullOrWhiteSpace(settings.ProtectedShortcutPullKey),
             settings.StatusPageEnabled,
             settings.NotificationFaultEnabled,
             settings.NotificationUnexpectedDisconnectEnabled,

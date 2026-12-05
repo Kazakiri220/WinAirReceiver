@@ -42,6 +42,8 @@ internal sealed class MainForm : Form
     private readonly Func<bool> isRunAtLoginEnabled;
     private readonly Func<bool, Task> setRunAtLoginAsync;
     private readonly Func<bool, Task> setPersistentUploadAsync;
+    private readonly Func<bool, Task> setShortcutPullAsync;
+    private readonly Func<Task<string>> ensureShortcutPullKeyAsync;
     private readonly Func<bool, Task> setStatusPageAsync;
     private readonly Func<Task> changeReceiveFolderAsync;
     private readonly Action openReceiveFolder;
@@ -152,6 +154,8 @@ internal sealed class MainForm : Form
     private readonly ModernButton openSettingsFolderBtn;
     private readonly ModernToggle persistentUploadToggle;
     private readonly ModernButton copyUploadUrlBtn;
+    private readonly ModernToggle shortcutPullToggle;
+    private readonly ModernButton copyPullUrlBtn;
     private readonly ModernToggle statusPageToggle;
     private readonly ModernButton castBtn;
     private readonly ModernButton mqttBtn;
@@ -201,6 +205,8 @@ internal sealed class MainForm : Form
         Func<bool> isRunAtLoginEnabled,
         Func<bool, Task> setRunAtLoginAsync,
         Func<bool, Task> setPersistentUploadAsync,
+        Func<bool, Task> setShortcutPullAsync,
+        Func<Task<string>> ensureShortcutPullKeyAsync,
         Func<bool, Task> setStatusPageAsync,
         Func<Task> changeReceiveFolderAsync,
         Action openReceiveFolder,
@@ -233,6 +239,8 @@ internal sealed class MainForm : Form
         this.isRunAtLoginEnabled = isRunAtLoginEnabled;
         this.setRunAtLoginAsync = setRunAtLoginAsync;
         this.setPersistentUploadAsync = setPersistentUploadAsync;
+        this.setShortcutPullAsync = setShortcutPullAsync;
+        this.ensureShortcutPullKeyAsync = ensureShortcutPullKeyAsync;
         this.setStatusPageAsync = setStatusPageAsync;
         this.changeReceiveFolderAsync = changeReceiveFolderAsync;
         this.openReceiveFolder = openReceiveFolder;
@@ -570,6 +578,18 @@ internal sealed class MainForm : Form
         copyUploadUrlBtn.Height = S(28);
         copyUploadUrlBtn.Anchor = AnchorStyles.Right;
         copyUploadUrlBtn.Margin = SP(6, 0, 0, 0);
+        shortcutPullToggle = new ModernToggle { AutoSize = true, Font = uiFont, Margin = SP(0, 6, 0, 4) };
+        shortcutPullToggle.CheckedChanged += async (_, _) =>
+        {
+            if (!populatingControls)
+            {
+                await setShortcutPullAsync(shortcutPullToggle.Checked).ConfigureAwait(true);
+            }
+        };
+        copyPullUrlBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, async () => await CopyShortcutPullUrlAsync().ConfigureAwait(true));
+        copyPullUrlBtn.Height = S(28);
+        copyPullUrlBtn.Anchor = AnchorStyles.Right;
+        copyPullUrlBtn.Margin = SP(6, 0, 0, 0);
         statusPageToggle = new ModernToggle { AutoSize = true, Font = uiFont, Margin = SP(0, 4, 0, 4) };
         statusPageToggle.CheckedChanged += async (_, _) =>
         {
@@ -1008,10 +1028,11 @@ internal sealed class MainForm : Form
 
         // Right card: Storage & Advanced
         var rightCard = new RoundedCardPanel { Dock = DockStyle.Fill };
-        var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = ModernPalette.CardBg };
+        var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, BackColor = ModernPalette.CardBg };
         right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(42)));
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(36)));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(36)));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute, S(36)));
         right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -1034,12 +1055,19 @@ internal sealed class MainForm : Form
         uploadRow.Controls.Add(persistentUploadToggle, 0, 0);
         uploadRow.Controls.Add(copyUploadUrlBtn, 1, 0);
 
+        var pullRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = ModernPalette.CardBg };
+        pullRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pullRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        pullRow.Controls.Add(shortcutPullToggle, 0, 0);
+        pullRow.Controls.Add(copyPullUrlBtn, 1, 0);
+
         right.Controls.Add(rightSettingsTitle, 0, 0);
         right.Controls.Add(folderBar, 0, 1);
         right.Controls.Add(uploadRow, 0, 2);
-        right.Controls.Add(statusPageToggle, 0, 3);
-        right.Controls.Add(new Panel { BackColor = ModernPalette.CardBg }, 0, 4);
-        right.Controls.Add(toolsFlow, 0, 5);
+        right.Controls.Add(pullRow, 0, 3);
+        right.Controls.Add(statusPageToggle, 0, 4);
+        right.Controls.Add(new Panel { BackColor = ModernPalette.CardBg }, 0, 5);
+        right.Controls.Add(toolsFlow, 0, 6);
         rightCard.Controls.Add(right);
 
         page.Controls.Add(leftCard, 0, 0);
@@ -1116,13 +1144,20 @@ internal sealed class MainForm : Form
         rightSettingsTitle.Text = UiStrings.T("存储与高级功能", "Storage & Advanced");
         changeFolderBtn.Text = UiStrings.T("更改...", "Change...");
         openSettingsFolderBtn.Text = UiStrings.T("打开", "Open");
-        persistentUploadToggle.Text = UiStrings.T("启用快捷指令常驻上传 (/upload)", "Enable persistent Shortcut upload (/upload)");
+        persistentUploadToggle.Text = UiStrings.T("启用快捷指令上传到电脑 (/upload)", "Shortcut upload to PC (/upload)");
         copyUploadUrlBtn.Text = UiStrings.T("复制地址", "Copy URL");
         headerToolTip.SetToolTip(
             copyUploadUrlBtn,
             UiStrings.T(
                 "复制快捷指令上传地址（http://<IP>:<端口>/upload?filename=）",
                 "Copy iOS Shortcut upload URL (http://<IP>:<Port>/upload?filename=)"));
+        shortcutPullToggle.Text = UiStrings.T("启用快捷指令从电脑接文件 (/shortcut/pull)", "Shortcut pull from PC (/shortcut/pull)");
+        copyPullUrlBtn.Text = UiStrings.T("复制地址", "Copy URL");
+        headerToolTip.SetToolTip(
+            copyPullUrlBtn,
+            UiStrings.T(
+                "复制「收电脑文件」快捷指令专用地址（自动带入本地密钥，在电脑互传页添加文件即可一键拉到手机转发）",
+                "Copy URL for Pull-from-PC Shortcut (includes local key; pulls active shared files straight to iOS Share Sheet)"));
         statusPageToggle.Text = UiStrings.T("启用局域网播放状态网页", "Enable local web status page");
         mqttBtn.Text = UiStrings.T("MQTT...", "MQTT...");
         raopKeyBtn.Text = UiStrings.T("RAOP 密钥...", "RAOP Key...");
@@ -1733,6 +1768,7 @@ internal sealed class MainForm : Form
             runAtLoginToggle.Checked = isRunAtLoginEnabled();
             receiveFolderBox.Text = settings.ReceiveFolder;
             persistentUploadToggle.Checked = settings.FileUploadEnabled;
+            shortcutPullToggle.Checked = settings.ShortcutPullEnabled;
             statusPageToggle.Checked = settings.StatusPageEnabled;
             SelectAudioComboEntry(quickOutputSelect.Combo, settings);
             SelectAudioComboEntry(settingsOutputSelect.Combo, settings);
@@ -2353,6 +2389,22 @@ internal sealed class MainForm : Form
     private async Task CopyShortcutUploadUrlAsync()
     {
         var settings = getSettings();
+        var host = ResolveLanUrlHost(settings);
+        var url = $"http://{host}:{settings.HttpPort}/upload?filename=";
+        await CopyUrlToClipboardWithFeedbackAsync(copyUploadUrlBtn, url, UiStrings.T("复制地址", "Copy URL")).ConfigureAwait(true);
+    }
+
+    private async Task CopyShortcutPullUrlAsync()
+    {
+        var key = await ensureShortcutPullKeyAsync().ConfigureAwait(true);
+        var settings = getSettings();
+        var host = ResolveLanUrlHost(settings);
+        var url = $"http://{host}:{settings.HttpPort}/shortcut/pull?key={Uri.EscapeDataString(key)}";
+        await CopyUrlToClipboardWithFeedbackAsync(copyPullUrlBtn, url, UiStrings.T("复制地址", "Copy URL")).ConfigureAwait(true);
+    }
+
+    private string ResolveLanUrlHost(WindowsReceiverSettings settings)
+    {
         var address = receiverHost.LocalAddress;
         if (address is null)
         {
@@ -2365,20 +2417,23 @@ internal sealed class MainForm : Form
             }
         }
 
-        var host = address is null
+        return address is null
             ? "<PC-IP>"
             : (address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address.ToString());
-        var url = $"http://{host}:{settings.HttpPort}/upload?filename=";
+    }
+
+    private async Task CopyUrlToClipboardWithFeedbackAsync(ModernButton button, string url, string restoreText)
+    {
         try
         {
             Clipboard.SetText(url);
-            copyUploadUrlBtn.Text = UiStrings.T("已复制 ✓", "Copied ✓");
-            copyUploadUrlBtn.UpdateAutoSizeWidth();
+            button.Text = UiStrings.T("已复制 ✓", "Copied ✓");
+            button.UpdateAutoSizeWidth();
             await Task.Delay(1500).ConfigureAwait(true);
             if (!IsDisposed && !Disposing)
             {
-                copyUploadUrlBtn.Text = UiStrings.T("复制地址", "Copy URL");
-                copyUploadUrlBtn.UpdateAutoSizeWidth();
+                button.Text = restoreText;
+                button.UpdateAutoSizeWidth();
             }
         }
         catch (Exception ex) when (ex is ExternalException or InvalidOperationException)
