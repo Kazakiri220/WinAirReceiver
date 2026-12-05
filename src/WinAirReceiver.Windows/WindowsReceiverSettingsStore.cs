@@ -182,7 +182,14 @@ internal sealed class WindowsReceiverSettingsStore
             AudioOutputDeviceId = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId)
                 ? null
                 : settings.AudioOutputDeviceId,
+            AudioOutputDeviceName = settings.FollowDefaultAudioOutputDevice
+                || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId)
+                || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceName)
+                ? null
+                : settings.AudioOutputDeviceName.Trim(),
             FollowDefaultAudioOutputDevice = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId),
+            LocalVolumePercent = Math.Clamp(settings.LocalVolumePercent, 0, 100),
+            LocalMuted = settings.LocalMuted,
             UiLanguage = NormalizeUiLanguage(settings.UiLanguage),
             UiTheme = NormalizeUiTheme(settings.UiTheme),
             LocalWebServiceEnabled = settings.LocalWebServiceEnabled,

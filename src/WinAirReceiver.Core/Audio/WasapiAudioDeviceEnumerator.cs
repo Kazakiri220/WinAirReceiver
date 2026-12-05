@@ -99,6 +99,37 @@ public static class WasapiAudioDeviceEnumerator
         }
     }
 
+    public static string? TryGetDeviceFriendlyName(string? deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return null;
+        }
+
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDevice? device = null;
+
+        try
+        {
+            enumerator = (IMMDeviceEnumerator)(object)new MMDeviceEnumerator();
+            if (enumerator.GetDevice(deviceId, out device) < 0 || device is null)
+            {
+                return null;
+            }
+
+            return GetDeviceFriendlyName(device);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or InvalidCastException)
+        {
+            return null;
+        }
+        finally
+        {
+            ReleaseComObject(device);
+            ReleaseComObject(enumerator);
+        }
+    }
+
     private static string? TryGetDefaultRenderDeviceId(IMMDeviceEnumerator enumerator, out IMMDevice? device)
     {
         device = null;

@@ -1208,6 +1208,208 @@ internal sealed class ModernProgressBar : System.Windows.Forms.Control
     }
 }
 
+internal sealed class ModernSlider : System.Windows.Forms.Control
+{
+    private int minimum;
+    private int maximum = 100;
+    private int currentValue = 100;
+    private bool mutedVisual;
+    private bool dragging;
+    private bool hovered;
+
+    public ModernSlider()
+    {
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+        Size = LogicalToDeviceUnits(new Size(180, 28));
+        BackColor = ModernPalette.CardBg;
+        SetStyle(
+            ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint
+            | ControlStyles.ResizeRedraw
+            | ControlStyles.Selectable,
+            true);
+    }
+
+    public event EventHandler? ValueChanged;
+
+    public event EventHandler? ValueCommitted;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int Minimum
+    {
+        get => minimum;
+        set
+        {
+            minimum = value;
+            if (maximum < minimum)
+            {
+                maximum = minimum;
+            }
+
+            Value = currentValue;
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int Maximum
+    {
+        get => maximum;
+        set
+        {
+            maximum = Math.Max(minimum, value);
+            Value = currentValue;
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int Value
+    {
+        get => currentValue;
+        set
+        {
+            var clamped = Math.Clamp(value, minimum, maximum);
+            if (currentValue != clamped)
+            {
+                currentValue = clamped;
+                Invalidate();
+                ValueChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool MutedVisual
+    {
+        get => mutedVisual;
+        set
+        {
+            if (mutedVisual != value)
+            {
+                mutedVisual = value;
+                Invalidate();
+            }
+        }
+    }
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var w = Width > 0 ? Width : LogicalToDeviceUnits(180);
+        return new Size(Math.Max(LogicalToDeviceUnits(100), w), LogicalToDeviceUnits(28));
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        hovered = true;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        hovered = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            Focus();
+            dragging = true;
+            Capture = true;
+            SetValueFromX(e.X);
+        }
+
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (dragging)
+        {
+            SetValueFromX(e.X);
+        }
+
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (dragging && e.Button == MouseButtons.Left)
+        {
+            dragging = false;
+            Capture = false;
+            SetValueFromX(e.X);
+            ValueCommitted?.Invoke(this, EventArgs.Empty);
+        }
+
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        var delta = e.Delta > 0 ? 5 : -5;
+        var prev = currentValue;
+        Value = currentValue + delta;
+        if (currentValue != prev)
+        {
+            ValueCommitted?.Invoke(this, EventArgs.Empty);
+        }
+
+        base.OnMouseWheel(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        ModernGraphics.ConfigureHighQuality(e.Graphics);
+        var pad = (float)LogicalToDeviceUnits(9);
+        var trackH = (float)LogicalToDeviceUnits(6);
+        var trackW = Math.Max(4f, Width - (pad * 2f));
+        var trackY = (Height - trackH) / 2f;
+        var trackRect = new RectangleF(pad, trackY, trackW, trackH);
+        using (var trackPath = ModernGraphics.CreateRoundedPath(trackRect, trackH / 2f))
+        using (var trackBrush = new SolidBrush(ModernPalette.CardBorder))
+        {
+            e.Graphics.FillPath(trackBrush, trackPath);
+        }
+
+        var span = Math.Max(1, maximum - minimum);
+        var ratio = Math.Clamp((currentValue - minimum) / (float)span, 0f, 1f);
+        var activeColor = mutedVisual ? ModernPalette.NeutralDot : ModernPalette.Accent;
+        if (ratio > 0f)
+        {
+            var fillW = Math.Max(trackH, trackW * ratio);
+            var fillRect = new RectangleF(pad, trackY, Math.Min(trackW, fillW), trackH);
+            using var fillPath = ModernGraphics.CreateRoundedPath(fillRect, trackH / 2f);
+            using var fillBrush = new SolidBrush(activeColor);
+            e.Graphics.FillPath(fillBrush, fillPath);
+        }
+
+        var thumbDiameter = (float)LogicalToDeviceUnits(dragging || hovered ? 15 : 13);
+        var thumbCx = pad + (trackW * ratio);
+        var thumbRect = new RectangleF(
+            thumbCx - (thumbDiameter / 2f),
+            (Height - thumbDiameter) / 2f,
+            thumbDiameter,
+            thumbDiameter);
+        using var thumbBrush = new SolidBrush(Color.White);
+        using var thumbBorder = new Pen(activeColor, (float)Math.Max(1.5, LogicalToDeviceUnits(2)));
+        e.Graphics.FillEllipse(thumbBrush, thumbRect);
+        e.Graphics.DrawEllipse(thumbBorder, thumbRect);
+    }
+
+    private void SetValueFromX(int x)
+    {
+        var pad = (float)LogicalToDeviceUnits(9);
+        var trackW = Math.Max(1f, Width - (pad * 2f));
+        var ratio = Math.Clamp((x - pad) / trackW, 0f, 1f);
+        Value = minimum + (int)Math.Round(ratio * (maximum - minimum), MidpointRounding.AwayFromZero);
+    }
+}
+
 internal sealed class QrDisplayCard : System.Windows.Forms.Control
 {
     private Image? qrImage;

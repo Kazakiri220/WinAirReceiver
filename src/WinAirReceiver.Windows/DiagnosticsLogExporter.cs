@@ -84,7 +84,10 @@ internal static class DiagnosticsLogExporter
             MqttPasswordProtected = !string.IsNullOrWhiteSpace(settings.ProtectedMqttPassword),
             settings.MqttBrokerPort,
             settings.AudioOutputDeviceId,
+            settings.AudioOutputDeviceName,
             settings.FollowDefaultAudioOutputDevice,
+            settings.LocalVolumePercent,
+            settings.LocalMuted,
             settings.StartReceiverOnLaunch,
             settings.UiLanguage,
             settings.UiTheme

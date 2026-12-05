@@ -74,6 +74,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         fileExchangeCoordinator = new FileExchangeCoordinator(uiContext);
         fileExchangeCoordinator.MessageReceived += FileExchangeMessageReceived;
         receiverHost = new ReceiverHost(fileExchangeCoordinator);
+        receiverHost.SetLocalPlaybackVolume(settings.LocalVolumePercent, settings.LocalMuted);
         receiverHost.StateChanged += ReceiverHostStateChanged;
         receiverHost.FileReceived += ReceiverHostFileReceived;
         receiverHost.NowPlayingChanged += ReceiverHostNowPlayingChanged;
@@ -734,6 +735,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         fileExchangeCoordinator.Stop();
         await receiverHost.StopAsync().ConfigureAwait(true);
         settings = settingsStore.Reset(settings.ConfigDirectory);
+        receiverHost.SetLocalPlaybackVolume(settings.LocalVolumePercent, settings.LocalMuted);
         UiStrings.ApplyPreference(settings.UiLanguage);
         ModernPalette.ApplyTheme(settings.UiTheme);
         await ConfigureMqttAsync(showErrors: false).ConfigureAwait(true);
@@ -746,10 +748,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
         UpdateMenu();
     }
 
-    private async Task SetAudioOutputDeviceAsync(string? outputDeviceId, bool followDefault)
+    private async Task SetAudioOutputDeviceAsync(string? outputDeviceId, string? outputDeviceName, bool followDefault)
     {
+        var normalizedName = followDefault || string.IsNullOrWhiteSpace(outputDeviceId) || string.IsNullOrWhiteSpace(outputDeviceName)
+            ? null
+            : outputDeviceName.Trim();
         if (settings.FollowDefaultAudioOutputDevice == followDefault
-            && string.Equals(settings.AudioOutputDeviceId, outputDeviceId, StringComparison.Ordinal))
+            && string.Equals(settings.AudioOutputDeviceId, outputDeviceId, StringComparison.Ordinal)
+            && string.Equals(settings.AudioOutputDeviceName, normalizedName, StringComparison.Ordinal))
         {
             return;
         }
@@ -757,11 +763,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
         settings = settings with
         {
             AudioOutputDeviceId = followDefault ? null : outputDeviceId,
+            AudioOutputDeviceName = normalizedName,
             FollowDefaultAudioOutputDevice = followDefault
         };
-        settingsStore.Save(settings);
+        settings = settingsStore.Save(settings);
         await RestartReceiverIfNeededAsync().ConfigureAwait(true);
         UpdateMenu();
+    }
+
+    private Task SaveLocalVolumeAsync(int volumePercent, bool muted)
+    {
+        var clamped = Math.Clamp(volumePercent, 0, 100);
+        receiverHost.SetLocalPlaybackVolume(clamped, muted);
+        if (settings.LocalVolumePercent == clamped && settings.LocalMuted == muted)
+        {
+            return Task.CompletedTask;
+        }
+
+        settings = settingsStore.Save(settings with
+        {
+            LocalVolumePercent = clamped,
+            LocalMuted = muted
+        });
+        mainForm?.RefreshNowPlayingState();
+        return Task.CompletedTask;
     }
 
     private void ShowDiagnostics()
@@ -795,6 +820,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 SetAirPlayPasswordValueAsync,
                 ClearAirPlayPasswordAsync,
                 SetAudioOutputDeviceAsync,
+                SaveLocalVolumeAsync,
                 SetStartOnLaunchAsync,
                 SetUiLanguageAsync,
                 SetUiThemeAsync,

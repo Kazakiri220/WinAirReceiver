@@ -204,7 +204,9 @@ var tests = new (string Name, Func<Task<bool>> Run)[]
     ("RTSP DACP ignores probe sessions", RtspIntegrationSmokeTests.DoesNotReplaceDacpRemoteControlForOptionsOnlyConnectionsAsync),
     ("RTSP retained playback volume", RtspIntegrationSmokeTests.ReappliesRetainedPlaybackVolumeAcrossReconnectAsync),
     ("RTSP now playing SET_PARAMETER", RtspIntegrationSmokeTests.HandlesNowPlayingSetParametersAsync),
-    ("RTSP unsupported now playing metadata", RtspIntegrationSmokeTests.LogsUnsupportedNowPlayingMetadataAsync)
+    ("RTSP unsupported now playing metadata", RtspIntegrationSmokeTests.LogsUnsupportedNowPlayingMetadataAsync),
+    ("audio controllable sink volume gain multiplication", () => Task.FromResult(AudioControlAndRecordingSmokeTests.ControllableSinkMultipliesAirPlayAndLocalVolume())),
+    ("audio WAV stream recorder header and PCM", () => Task.FromResult(AudioControlAndRecordingSmokeTests.WavStreamRecorderWritesValidRiffWaveHeaderAndLosslessPcm()))
 };
 
 var failed = 0;

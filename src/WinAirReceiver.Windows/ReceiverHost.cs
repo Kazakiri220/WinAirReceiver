@@ -20,8 +20,12 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 {
     private readonly object gate = new();
     private readonly IFileExchangeProvider? fileExchangeProvider;
+    private readonly WavStreamRecorder wavRecorder = new();
     private ReceiverRuntime? runtime;
     private Task? runTask;
+    private ControllablePcmAudioSink? controllableAudioSink;
+    private double localLinearGain = 1.0;
+    private bool localMuted;
     private NowPlayingState nowPlaying = NowPlayingState.Empty;
     private DacpRemoteControlStatus remoteControlStatus = DacpRemoteControlStatus.Empty;
     private DateTimeOffset? lastRtpDataActivityAt;
@@ -32,6 +36,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
     public ReceiverHost(IFileExchangeProvider? fileExchangeProvider = null)
     {
         this.fileExchangeProvider = fileExchangeProvider;
+        wavRecorder.StatusChanged += (_, _) => RecordingStatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
     internal IFileExchangeProvider? FileExchangeProvider => fileExchangeProvider;
@@ -54,6 +59,43 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
     public event EventHandler? NowPlayingChanged;
 
     public event EventHandler? RemoteControlChanged;
+
+    public event EventHandler? RecordingStatusChanged;
+
+    public WavRecordingStatus RecordingStatus => wavRecorder.GetStatus();
+
+    public void SetLocalPlaybackVolume(int volumePercent, bool muted)
+    {
+        double gain;
+        bool isMuted;
+        ControllablePcmAudioSink? sink;
+        lock (gate)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            localLinearGain = Math.Clamp(volumePercent, 0, 100) / 100.0;
+            localMuted = muted;
+            gain = localLinearGain;
+            isMuted = localMuted;
+            sink = controllableAudioSink;
+        }
+
+        sink?.SetLocalVolume(gain, isMuted);
+    }
+
+    public WavRecordingStatus StartRecording(string outputDirectory)
+    {
+        ThrowIfDisposed();
+        return wavRecorder.Start(outputDirectory);
+    }
+
+    public WavRecordingStatus StopRecording()
+    {
+        return wavRecorder.Stop();
+    }
 
     public ReceiverHostState State { get; private set; } = ReceiverHostState.Stopped;
 
@@ -152,6 +194,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             {
                 runtime = createdRuntime;
                 runTask = RunRuntimeAsync(createdRuntime);
+                controllableAudioSink = createdRuntime.ControllableAudioSink;
                 State = ReceiverHostState.Running;
                 LogPath = createdRuntime.Logger.LogPath;
                 LocalAddress = createdRuntime.LocalAddress;
@@ -225,6 +268,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
 
         disposed = true;
         StopAsync().GetAwaiter().GetResult();
+        wavRecorder.Dispose();
     }
 
     public async Task<DacpRemoteControlResult> SendRemoteCommandAsync(
@@ -363,15 +407,27 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             });
 
             IPcmAudioSink? audioSink = null;
+            ControllablePcmAudioSink? controllableSink = null;
             if (OperatingSystem.IsWindows())
             {
-                audioSink = new WasapiSharedAudioSink(
+                var wasapiSink = new WasapiSharedAudioSink(
                     logger,
                     new WasapiSharedAudioSinkOptions
                     {
                         OutputDeviceId = options.AudioOutputDeviceId,
                         FollowDefaultOutputDevice = options.FollowDefaultAudioOutputDevice
                     });
+                controllableSink = new ControllablePcmAudioSink(wasapiSink, wavRecorder);
+                double initialGain;
+                bool initialMuted;
+                lock (gate)
+                {
+                    initialGain = localLinearGain;
+                    initialMuted = localMuted;
+                }
+
+                controllableSink.SetLocalVolume(initialGain, initialMuted);
+                audioSink = controllableSink;
                 logger.Log("information", LogStages.Startup, "audio_playback_sink_configured", new Dictionary<string, object?>
                 {
                     ["sink"] = audioSink.Name,
@@ -480,6 +536,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 appleChallengeResponder,
                 aesKeyDecryptor,
                 audioSink,
+                controllableSink,
                 dacpRemoteControl,
                 metricsRecorder);
         }
@@ -532,6 +589,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
                 {
                     runtime = null;
                     runTask = null;
+                    controllableAudioSink = null;
                     State = failure is null ? ReceiverHostState.Stopped : ReceiverHostState.Faulted;
                     LastError = failure?.Message;
                     LocalAddress = null;
@@ -687,6 +745,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             BcryptAppleChallengeResponder? appleChallengeResponder,
             BcryptRaopAesKeyDecryptor? aesKeyDecryptor,
             IPcmAudioSink? audioSink,
+            ControllablePcmAudioSink? controllableAudioSink,
             DacpRemoteControlService dacpRemoteControl,
             PipelineMetricsRecorder pipelineMetrics)
         {
@@ -698,6 +757,7 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
             AppleChallengeResponder = appleChallengeResponder;
             AesKeyDecryptor = aesKeyDecryptor;
             AudioSink = audioSink;
+            ControllableAudioSink = controllableAudioSink;
             DacpRemoteControl = dacpRemoteControl;
             PipelineMetrics = pipelineMetrics;
             PipelineMetrics.Sample(DateTimeOffset.UtcNow);
@@ -725,6 +785,8 @@ internal sealed class ReceiverHost : INowPlayingSink, IDisposable
         public BcryptRaopAesKeyDecryptor? AesKeyDecryptor { get; }
 
         public IPcmAudioSink? AudioSink { get; }
+
+        public ControllablePcmAudioSink? ControllableAudioSink { get; }
 
         public DacpRemoteControlService DacpRemoteControl { get; }
 

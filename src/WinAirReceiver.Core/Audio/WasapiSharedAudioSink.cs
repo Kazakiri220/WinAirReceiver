@@ -19,6 +19,7 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
     private const int BufferWaitSliceMilliseconds = 2;
     private const int MaxStartupDelayMilliseconds = 120;
     private const int DefaultDeviceCheckIntervalMilliseconds = 1_000;
+    private const uint DeviceStateActive = 0x00000001;
     private const short WaveFormatPcm = 1;
     private const int WaveFormatExBytes = 18;
 
@@ -33,6 +34,7 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
     private int sourceBlockAlign;
     private uint bufferFrameCount;
     private string? activeOutputDeviceId;
+    private bool usingFallbackDefaultDevice;
     private double playbackLinearGain = 1.0;
     private bool playbackMuted;
     private bool started;
@@ -280,7 +282,7 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
             && sourceChannels == format.Channels
             && sourceBitsPerSample == format.SampleSize)
         {
-            if (!ShouldReinitializeForDefaultDeviceChange())
+            if (!ShouldReinitializeForDeviceChange())
             {
                 return true;
             }
@@ -297,38 +299,24 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
         try
         {
             enumerator = (IMMDeviceEnumerator)(object)new MMDeviceEnumerator();
-            ResolveOutputDevice(enumerator, out device, out var outputDeviceMode, out var outputDeviceId);
-
-            var audioClientId = typeof(IAudioClient).GUID;
-            Check(device.Activate(ref audioClientId, ClsCtx.All, IntPtr.Zero, out var audioClientObject), "IMMDevice.Activate(IAudioClient)");
-            client = (IAudioClient)audioClientObject;
-
             formatPtr = CreatePcmWaveFormat(format);
-            var sessionGuid = Guid.Empty;
-            var streamFlags = AudioClientStreamFlags.AutoConvertPcm | AudioClientStreamFlags.SrcDefaultQuality;
-            var initializeHr = client.Initialize(
-                AudioClientShareMode.Shared,
-                streamFlags,
-                DefaultBufferDurationHns,
-                0,
-                formatPtr,
-                ref sessionGuid);
-            if (initializeHr < 0)
-            {
-                error = FormatHResult(initializeHr, "IAudioClient.Initialize(shared PCM)");
-                return false;
-            }
 
-            Check(client.GetBufferSize(out bufferFrameCount), "IAudioClient.GetBufferSize");
-            var renderClientId = typeof(IAudioRenderClient).GUID;
-            Check(client.GetService(ref renderClientId, out var renderClientPointer), "IAudioClient.GetService(IAudioRenderClient)");
-            try
+            string outputDeviceMode;
+            string? outputDeviceId;
+            bool fallbackActive;
+            if (!TryAcquireInitializedClient(
+                    enumerator,
+                    formatPtr,
+                    out device,
+                    out client,
+                    out renderer,
+                    out bufferFrameCount,
+                    out outputDeviceMode,
+                    out outputDeviceId,
+                    out fallbackActive,
+                    out error))
             {
-                renderer = (IAudioRenderClient)Marshal.GetObjectForIUnknown(renderClientPointer);
-            }
-            finally
-            {
-                Marshal.Release(renderClientPointer);
+                return false;
             }
 
             sourceSampleRate = format.SampleRate;
@@ -336,11 +324,22 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
             sourceBitsPerSample = format.SampleSize;
             sourceBlockAlign = checked(format.Channels * (format.SampleSize / 8));
             activeOutputDeviceId = outputDeviceId;
+            usingFallbackDefaultDevice = fallbackActive;
             nextDefaultDeviceCheckTimestamp = GetNextDefaultDeviceCheckTimestamp();
             audioClient = client;
             renderClient = renderer;
             client = null;
             renderer = null;
+
+            if (fallbackActive)
+            {
+                logger.Log("information", LogStages.Audio, "wasapi_shared_selected_output_device_fallback_default", new Dictionary<string, object?>
+                {
+                    ["sink"] = Name,
+                    ["selectedOutputDeviceId"] = options.OutputDeviceId,
+                    ["fallbackOutputDeviceId"] = outputDeviceId
+                });
+            }
 
             logger.Log("information", LogStages.Audio, "wasapi_shared_playback_initialized", new Dictionary<string, object?>
             {
@@ -380,9 +379,159 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
         }
     }
 
-    private bool ShouldReinitializeForDefaultDeviceChange()
+    private bool TryAcquireInitializedClient(
+        IMMDeviceEnumerator enumerator,
+        IntPtr formatPtr,
+        out IMMDevice? device,
+        out IAudioClient? client,
+        out IAudioRenderClient? renderer,
+        out uint initializedBufferFrames,
+        out string outputDeviceMode,
+        out string? outputDeviceId,
+        out bool fallbackActive,
+        out string? error)
     {
-        if (!options.FollowDefaultOutputDevice || string.IsNullOrWhiteSpace(activeOutputDeviceId))
+        device = null;
+        client = null;
+        renderer = null;
+        initializedBufferFrames = 0;
+        fallbackActive = false;
+
+        if (!options.FollowDefaultOutputDevice && !string.IsNullOrWhiteSpace(options.OutputDeviceId))
+        {
+            IMMDevice? selectedDevice = null;
+            try
+            {
+                if (enumerator.GetDevice(options.OutputDeviceId, out selectedDevice) >= 0
+                    && selectedDevice is not null
+                    && IsDeviceActive(selectedDevice)
+                    && TryInitializeDeviceClient(
+                        selectedDevice,
+                        formatPtr,
+                        out client,
+                        out renderer,
+                        out initializedBufferFrames,
+                        out var selectedError))
+                {
+                    device = selectedDevice;
+                    selectedDevice = null;
+                    outputDeviceMode = "selected";
+                    outputDeviceId = TryGetDeviceId(device) ?? options.OutputDeviceId;
+                    error = null;
+                    return true;
+                }
+
+                if (!options.FallbackToDefaultWhenSelectedUnavailable)
+                {
+                    outputDeviceMode = "selected";
+                    outputDeviceId = options.OutputDeviceId;
+                    error = $"Selected output device '{options.OutputDeviceId}' is currently unavailable.";
+                    return false;
+                }
+            }
+            finally
+            {
+                ReleaseComObject(selectedDevice);
+            }
+
+            Check(enumerator.GetDefaultAudioEndpoint(EDataFlow.Render, ERole.Multimedia, out device), "IMMDeviceEnumerator.GetDefaultAudioEndpoint");
+            if (!TryInitializeDeviceClient(device, formatPtr, out client, out renderer, out initializedBufferFrames, out error))
+            {
+                outputDeviceMode = "selected-fallback-default";
+                outputDeviceId = TryGetDeviceId(device);
+                return false;
+            }
+
+            outputDeviceMode = "selected-fallback-default";
+            outputDeviceId = TryGetDeviceId(device);
+            fallbackActive = true;
+            return true;
+        }
+
+        Check(enumerator.GetDefaultAudioEndpoint(EDataFlow.Render, ERole.Multimedia, out device), "IMMDeviceEnumerator.GetDefaultAudioEndpoint");
+        if (!TryInitializeDeviceClient(device, formatPtr, out client, out renderer, out initializedBufferFrames, out error))
+        {
+            outputDeviceMode = "default";
+            outputDeviceId = TryGetDeviceId(device);
+            return false;
+        }
+
+        outputDeviceMode = "default";
+        outputDeviceId = TryGetDeviceId(device);
+        return true;
+    }
+
+    private static bool TryInitializeDeviceClient(
+        IMMDevice device,
+        IntPtr formatPtr,
+        out IAudioClient? client,
+        out IAudioRenderClient? renderer,
+        out uint bufferFrames,
+        out string? error)
+    {
+        client = null;
+        renderer = null;
+        bufferFrames = 0;
+        error = null;
+
+        try
+        {
+            var audioClientId = typeof(IAudioClient).GUID;
+            Check(device.Activate(ref audioClientId, ClsCtx.All, IntPtr.Zero, out var audioClientObject), "IMMDevice.Activate(IAudioClient)");
+            client = (IAudioClient)audioClientObject;
+
+            var sessionGuid = Guid.Empty;
+            var streamFlags = AudioClientStreamFlags.AutoConvertPcm | AudioClientStreamFlags.SrcDefaultQuality;
+            var initializeHr = client.Initialize(
+                AudioClientShareMode.Shared,
+                streamFlags,
+                DefaultBufferDurationHns,
+                0,
+                formatPtr,
+                ref sessionGuid);
+            if (initializeHr < 0)
+            {
+                error = FormatHResult(initializeHr, "IAudioClient.Initialize(shared PCM)");
+                ReleaseComObject(client);
+                client = null;
+                return false;
+            }
+
+            Check(client.GetBufferSize(out bufferFrames), "IAudioClient.GetBufferSize");
+            var renderClientId = typeof(IAudioRenderClient).GUID;
+            Check(client.GetService(ref renderClientId, out var renderClientPointer), "IAudioClient.GetService(IAudioRenderClient)");
+            try
+            {
+                renderer = (IAudioRenderClient)Marshal.GetObjectForIUnknown(renderClientPointer);
+            }
+            finally
+            {
+                Marshal.Release(renderClientPointer);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        {
+            error = ex.Message;
+            ReleaseComObject(renderer);
+            ReleaseComObject(client);
+            renderer = null;
+            client = null;
+            bufferFrames = 0;
+            return false;
+        }
+    }
+
+    private bool ShouldReinitializeForDeviceChange()
+    {
+        var followDefault = options.FollowDefaultOutputDevice || string.IsNullOrWhiteSpace(options.OutputDeviceId);
+        if (!followDefault && !usingFallbackDefaultDevice)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(activeOutputDeviceId))
         {
             return false;
         }
@@ -397,6 +546,20 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
 
         try
         {
+            if (usingFallbackDefaultDevice && !string.IsNullOrWhiteSpace(options.OutputDeviceId))
+            {
+                if (IsRenderDeviceActive(options.OutputDeviceId))
+                {
+                    logger.Log("information", LogStages.Audio, "wasapi_shared_selected_output_device_reconnected", new Dictionary<string, object?>
+                    {
+                        ["sink"] = Name,
+                        ["selectedOutputDeviceId"] = options.OutputDeviceId,
+                        ["previousFallbackOutputDeviceId"] = activeOutputDeviceId
+                    });
+                    return true;
+                }
+            }
+
             var defaultOutputDeviceId = GetDefaultRenderDeviceId();
             if (string.IsNullOrWhiteSpace(defaultOutputDeviceId)
                 || string.Equals(defaultOutputDeviceId, activeOutputDeviceId, StringComparison.Ordinal))
@@ -423,23 +586,35 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
         }
     }
 
-    private void ResolveOutputDevice(
-        IMMDeviceEnumerator enumerator,
-        out IMMDevice device,
-        out string outputDeviceMode,
-        out string? outputDeviceId)
+    private static bool IsRenderDeviceActive(string deviceId)
     {
-        if (options.FollowDefaultOutputDevice || string.IsNullOrWhiteSpace(options.OutputDeviceId))
-        {
-            Check(enumerator.GetDefaultAudioEndpoint(EDataFlow.Render, ERole.Multimedia, out device), "IMMDeviceEnumerator.GetDefaultAudioEndpoint");
-            outputDeviceMode = "default";
-            outputDeviceId = TryGetDeviceId(device);
-            return;
-        }
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDevice? device = null;
 
-        Check(enumerator.GetDevice(options.OutputDeviceId, out device), "IMMDeviceEnumerator.GetDevice");
-        outputDeviceMode = "selected";
-        outputDeviceId = TryGetDeviceId(device) ?? options.OutputDeviceId;
+        try
+        {
+            enumerator = (IMMDeviceEnumerator)(object)new MMDeviceEnumerator();
+            if (enumerator.GetDevice(deviceId, out device) < 0 || device is null)
+            {
+                return false;
+            }
+
+            return IsDeviceActive(device);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or InvalidCastException)
+        {
+            return false;
+        }
+        finally
+        {
+            ReleaseComObject(device);
+            ReleaseComObject(enumerator);
+        }
+    }
+
+    private static bool IsDeviceActive(IMMDevice device)
+    {
+        return device.GetState(out var state) >= 0 && (state & DeviceStateActive) == DeviceStateActive;
     }
 
     private static string? GetDefaultRenderDeviceId()
@@ -531,6 +706,7 @@ public sealed class WasapiSharedAudioSink : IPcmAudioSink
         audioClient = null;
         bufferFrameCount = 0;
         activeOutputDeviceId = null;
+        usingFallbackDefaultDevice = false;
         sourceSampleRate = 0;
         sourceChannels = 0;
         sourceBitsPerSample = 0;

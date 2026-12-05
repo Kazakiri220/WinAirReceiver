@@ -32,7 +32,8 @@ internal sealed class MainForm : Form
     private readonly Func<string, Task> saveReceiverNameAsync;
     private readonly Func<string, Task> setAirPlayPasswordAsync;
     private readonly Func<Task> clearAirPlayPasswordAsync;
-    private readonly Func<string?, bool, Task> setAudioOutputAsync;
+    private readonly Func<string?, string?, bool, Task> setAudioOutputAsync;
+    private readonly Func<int, bool, Task> saveLocalVolumeAsync;
     private readonly Func<bool, Task> setStartOnLaunchAsync;
     private readonly Func<string, Task> setUiLanguageAsync;
     private readonly Func<string, Task> setUiThemeAsync;
@@ -111,8 +112,16 @@ internal sealed class MainForm : Form
     private readonly ModernButton prevBtn;
     private readonly ModernButton playPauseBtn;
     private readonly ModernButton nextBtn;
+    private readonly Label localVolumeTitleLabel;
+    private readonly ModernSlider localVolumeSlider;
+    private readonly Label localVolumeValueLabel;
+    private readonly ModernButton localMuteBtn;
+    private readonly ModernButton recordWavBtn;
+    private readonly ModernButton openRecordedFolderBtn;
+    private readonly Label recordingStatusLabel;
     private readonly Label quickOutputLabel;
     private readonly ModernSelect quickOutputSelect;
+    private readonly ModernButton refreshQuickOutputBtn;
 
     // Settings tab controls
     private readonly Label leftSettingsTitle;
@@ -129,6 +138,7 @@ internal sealed class MainForm : Form
     private readonly ModernButton clearPasswordBtn;
     private readonly Label outputSettingLabel;
     private readonly ModernSelect settingsOutputSelect;
+    private readonly ModernButton refreshSettingsOutputBtn;
     private readonly ModernToggle startOnLaunchToggle;
     private readonly ModernToggle runAtLoginToggle;
     private readonly Label notificationSettingLabel;
@@ -180,7 +190,8 @@ internal sealed class MainForm : Form
         Func<string, Task> saveReceiverNameAsync,
         Func<string, Task> setAirPlayPasswordAsync,
         Func<Task> clearAirPlayPasswordAsync,
-        Func<string?, bool, Task> setAudioOutputAsync,
+        Func<string?, string?, bool, Task> setAudioOutputAsync,
+        Func<int, bool, Task> saveLocalVolumeAsync,
         Func<bool, Task> setStartOnLaunchAsync,
         Func<string, Task> setUiLanguageAsync,
         Func<string, Task> setUiThemeAsync,
@@ -212,6 +223,7 @@ internal sealed class MainForm : Form
         this.setAirPlayPasswordAsync = setAirPlayPasswordAsync;
         this.clearAirPlayPasswordAsync = clearAirPlayPasswordAsync;
         this.setAudioOutputAsync = setAudioOutputAsync;
+        this.saveLocalVolumeAsync = saveLocalVolumeAsync;
         this.setStartOnLaunchAsync = setStartOnLaunchAsync;
         this.setUiLanguageAsync = setUiLanguageAsync;
         this.setUiThemeAsync = setUiThemeAsync;
@@ -441,9 +453,38 @@ internal sealed class MainForm : Form
         playPauseBtn.Margin = SP(8, 0, 8, 0);
         nextBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, async () => await sendRemoteCommandAsync(DacpRemoteCommand.Next).ConfigureAwait(true));
         nextBtn.Height = S(36);
-        quickOutputLabel = new Label { AutoSize = true, ForeColor = ModernPalette.InkMuted, Margin = SP(0, 8, 8, 0) };
-        quickOutputSelect = new ModernSelect { Width = S(300), Font = uiFont };
+        localVolumeTitleLabel = new Label { AutoSize = true, ForeColor = ModernPalette.InkMuted, Margin = SP(0, 6, 8, 0) };
+        localVolumeSlider = new ModernSlider { Width = S(180), Minimum = 0, Maximum = 100, Value = 100, Margin = SP(0, 1, 8, 0) };
+        localVolumeSlider.ValueChanged += (_, _) => OnLocalVolumeSliderChanged();
+        localVolumeSlider.ValueCommitted += async (_, _) => await OnLocalVolumeSliderCommittedAsync().ConfigureAwait(true);
+        localVolumeValueLabel = new Label { AutoSize = false, Size = SS(54, 24), ForeColor = ModernPalette.InkMuted, TextAlign = ContentAlignment.MiddleLeft, Margin = SP(0, 3, 6, 0) };
+        localMuteBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, async () => await ToggleLocalMuteAsync().ConfigureAwait(true));
+        localMuteBtn.Height = S(28);
+        localMuteBtn.Margin = SP(0, 1, 0, 0);
+
+        recordWavBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, ToggleWavRecording);
+        recordWavBtn.Height = S(30);
+        recordWavBtn.Anchor = AnchorStyles.Left;
+        recordWavBtn.Margin = SP(0, 0, 8, 0);
+        openRecordedFolderBtn = CreateButton(ModernButtonKind.Ghost, string.Empty, () => openReceiveFolder());
+        openRecordedFolderBtn.Height = S(30);
+        openRecordedFolderBtn.Anchor = AnchorStyles.Left;
+        openRecordedFolderBtn.Margin = SP(0, 0, 10, 0);
+        recordingStatusLabel = new Label
+        {
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Font = smallFont,
+            ForeColor = ModernPalette.InkMuted,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+
+        quickOutputLabel = new Label { AutoSize = true, ForeColor = ModernPalette.InkMuted, Anchor = AnchorStyles.Left, Margin = SP(0, 0, 8, 0) };
+        quickOutputSelect = new ModernSelect { Dock = DockStyle.Fill, Font = uiFont };
         quickOutputSelect.Combo.SelectedIndexChanged += async (_, _) => await OnAudioComboChangedAsync(quickOutputSelect.Combo).ConfigureAwait(true);
+        refreshQuickOutputBtn = CreateButton(ModernButtonKind.Ghost, string.Empty, () => RefreshAudioDevicesFromUi());
+        refreshQuickOutputBtn.Height = S(32);
+        refreshQuickOutputBtn.Margin = SP(6, 0, 0, 0);
 
         playingPage = BuildNowPlayingPage();
 
@@ -476,6 +517,9 @@ internal sealed class MainForm : Form
         outputSettingLabel = new Label { ForeColor = ModernPalette.InkMuted, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         settingsOutputSelect = new ModernSelect { Dock = DockStyle.Fill, Font = uiFont };
         settingsOutputSelect.Combo.SelectedIndexChanged += async (_, _) => await OnAudioComboChangedAsync(settingsOutputSelect.Combo).ConfigureAwait(true);
+        refreshSettingsOutputBtn = CreateButton(ModernButtonKind.Ghost, string.Empty, () => RefreshAudioDevicesFromUi());
+        refreshSettingsOutputBtn.Height = S(32);
+        refreshSettingsOutputBtn.Margin = SP(6, 0, 0, 0);
 
         startOnLaunchToggle = new ModernToggle { AutoSize = true, Font = uiFont, Margin = SP(0, 6, 0, 0) };
         startOnLaunchToggle.CheckedChanged += async (_, _) =>
@@ -553,6 +597,7 @@ internal sealed class MainForm : Form
         receiverHost.FileReceived += (_, _) => SafeUi(RefreshView);
         receiverHost.NowPlayingChanged += (_, _) => SafeUi(RefreshNowPlayingOnly);
         receiverHost.RemoteControlChanged += (_, _) => SafeUi(RefreshNowPlayingOnly);
+        receiverHost.RecordingStatusChanged += (_, _) => SafeUi(RefreshRecordingControls);
         senderCoordinator.StatusChanged += (_, _) => SafeUi(RefreshView);
         UiStrings.LanguageChanged += OnUiLanguageChanged;
         ModernPalette.ThemeChanged += OnModernPaletteThemeChanged;
@@ -858,9 +903,29 @@ internal sealed class MainForm : Form
         transport.Controls.Add(playPauseBtn);
         transport.Controls.Add(nextBtn);
 
-        var outputRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Padding = SP(0, 14, 0, 0), BackColor = ModernPalette.CardBg };
-        outputRow.Controls.Add(quickOutputLabel);
-        outputRow.Controls.Add(quickOutputSelect);
+        var volumeRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = S(38), WrapContents = false, Padding = SP(0, 6, 0, 0), BackColor = ModernPalette.CardBg };
+        volumeRow.Controls.AddRange([localVolumeTitleLabel, localVolumeSlider, localVolumeValueLabel, localMuteBtn]);
+
+        var recordRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(42), ColumnCount = 3, RowCount = 1, Padding = SP(0, 8, 0, 0), BackColor = ModernPalette.CardBg };
+        recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        recordRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        recordRow.Controls.Add(recordWavBtn, 0, 0);
+        recordRow.Controls.Add(openRecordedFolderBtn, 1, 0);
+        recordRow.Controls.Add(recordingStatusLabel, 2, 0);
+
+        var outputRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = S(44), ColumnCount = 3, RowCount = 1, Padding = SP(0, 10, 0, 0), BackColor = ModernPalette.CardBg };
+        outputRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        outputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(280)));
+        outputRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        outputRow.Controls.Add(quickOutputLabel, 0, 0);
+        outputRow.Controls.Add(quickOutputSelect, 1, 0);
+        outputRow.Controls.Add(refreshQuickOutputBtn, 2, 0);
+
+        var bottomStack = new Panel { Dock = DockStyle.Fill, BackColor = ModernPalette.CardBg };
+        bottomStack.Controls.Add(outputRow);
+        bottomStack.Controls.Add(recordRow);
+        bottomStack.Controls.Add(volumeRow);
 
         details.Controls.Add(trackLabel, 0, 0);
         details.Controls.Add(artistLabel, 0, 1);
@@ -868,7 +933,7 @@ internal sealed class MainForm : Form
         details.Controls.Add(playbackBar, 0, 3);
         details.Controls.Add(metaFlow, 0, 4);
         details.Controls.Add(transport, 0, 5);
-        details.Controls.Add(outputRow, 0, 6);
+        details.Controls.Add(bottomStack, 0, 6);
 
         layout.Controls.Add(artWrap, 0, 0);
         layout.Controls.Add(details, 1, 0);
@@ -912,7 +977,12 @@ internal sealed class MainForm : Form
         pwPanel.Controls.Add(clearPasswordBtn, 2, 0);
         AddSettingRow(left, 4, passwordSettingLabel, pwPanel);
 
-        AddSettingRow(left, 5, outputSettingLabel, settingsOutputSelect);
+        var outputPanel = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill, AutoSize = true, BackColor = ModernPalette.CardBg };
+        outputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        outputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        outputPanel.Controls.Add(settingsOutputSelect, 0, 0);
+        outputPanel.Controls.Add(refreshSettingsOutputBtn, 1, 0);
+        AddSettingRow(left, 5, outputSettingLabel, outputPanel);
 
         left.RowStyles.Add(new RowStyle(SizeType.Absolute, S(34)));
         left.Controls.Add(startOnLaunchToggle, 0, 6);
@@ -1009,7 +1079,11 @@ internal sealed class MainForm : Form
         prevBtn.Text = UiStrings.T("上一曲", "Prev");
         playPauseBtn.Text = UiStrings.T("播放 / 暂停", "Play / Pause");
         nextBtn.Text = UiStrings.T("下一曲", "Next");
+        localVolumeTitleLabel.Text = UiStrings.T("本机音量：", "App Volume:");
+        openRecordedFolderBtn.Text = UiStrings.T("打开目录", "Open Folder");
         quickOutputLabel.Text = UiStrings.T("输出设备：", "Output:");
+        refreshQuickOutputBtn.Text = UiStrings.T("刷新", "Refresh");
+        refreshSettingsOutputBtn.Text = UiStrings.T("刷新", "Refresh");
 
         leftSettingsTitle.Text = UiStrings.T("常规与音频", "General & Audio");
         uiLanguageLabel.Text = UiStrings.T("界面语言", "Language");
@@ -1108,6 +1182,19 @@ internal sealed class MainForm : Form
         {
             control.BackColor = ModernPalette.CardBg;
             control.ForeColor = ModernPalette.OkInk;
+            return;
+        }
+
+        if (control == recordingStatusLabel || control == localVolumeValueLabel)
+        {
+            control.BackColor = ModernPalette.CardBg;
+            return;
+        }
+
+        if (control is ModernSlider slider)
+        {
+            slider.BackColor = insideCard ? ModernPalette.CardBg : ModernPalette.WindowBg;
+            slider.Invalidate();
             return;
         }
 
@@ -1408,7 +1495,22 @@ internal sealed class MainForm : Form
 
     private void RefreshCountdownAndLists()
     {
-        if (!Visible || activeTab != MainTab.Exchange)
+        if (!Visible)
+        {
+            return;
+        }
+
+        if (activeTab == MainTab.NowPlaying)
+        {
+            if (receiverHost.RecordingStatus.IsRecording)
+            {
+                RefreshRecordingControls();
+            }
+
+            return;
+        }
+
+        if (activeTab != MainTab.Exchange)
         {
             return;
         }
@@ -1474,7 +1576,127 @@ internal sealed class MainForm : Form
         prevBtn.Enabled = remoteAvailable;
         playPauseBtn.Enabled = remoteAvailable;
         nextBtn.Enabled = remoteAvailable;
+        RefreshLocalVolumeControls();
+        RefreshRecordingControls();
         UpdateArtworkAsync(state.ArtworkBytes);
+    }
+
+    private void RefreshLocalVolumeControls()
+    {
+        var settings = getSettings();
+        var muted = settings.LocalMuted;
+        var percent = Math.Clamp(settings.LocalVolumePercent, 0, 100);
+        populatingControls = true;
+        try
+        {
+            localVolumeSlider.Value = percent;
+            localVolumeSlider.MutedVisual = muted;
+        }
+        finally
+        {
+            populatingControls = false;
+        }
+
+        localVolumeValueLabel.Text = muted
+            ? UiStrings.T("已静音", "Muted")
+            : $"{percent}%";
+        localVolumeValueLabel.ForeColor = muted ? ModernPalette.DangerInk : ModernPalette.InkSecondary;
+        localMuteBtn.Kind = muted ? ModernButtonKind.Danger : ModernButtonKind.Secondary;
+        localMuteBtn.Text = muted ? UiStrings.T("取消静音", "Unmute") : UiStrings.T("静音", "Mute");
+    }
+
+    private void RefreshRecordingControls()
+    {
+        var status = receiverHost.RecordingStatus;
+        recordWavBtn.Kind = status.IsRecording ? ModernButtonKind.Danger : ModernButtonKind.Secondary;
+        recordWavBtn.Text = status.IsRecording
+            ? UiStrings.T("停止录制", "Stop Recording")
+            : UiStrings.T("录制 WAV", "Record WAV");
+
+        if (status.IsRecording)
+        {
+            var fileName = string.IsNullOrWhiteSpace(status.ActiveFilePath)
+                ? "recording.wav"
+                : Path.GetFileName(status.ActiveFilePath);
+            recordingStatusLabel.ForeColor = ModernPalette.DangerInk;
+            recordingStatusLabel.Text = status.DataBytesWritten > 0
+                ? UiStrings.T(
+                    $"录制中 {FormatTime(status.Duration)} · {FormatBytes(status.DataBytesWritten)} ({fileName})",
+                    $"REC {FormatTime(status.Duration)} · {FormatBytes(status.DataBytesWritten)} ({fileName})")
+                : UiStrings.T("等待音频流...", "Waiting for audio stream...");
+        }
+        else if (!string.IsNullOrWhiteSpace(status.LastError))
+        {
+            recordingStatusLabel.ForeColor = ModernPalette.DangerInk;
+            recordingStatusLabel.Text = UiStrings.T($"录制失败：{status.LastError}", $"Record failed: {status.LastError}");
+        }
+        else if (!string.IsNullOrWhiteSpace(status.LastSavedFilePath))
+        {
+            recordingStatusLabel.ForeColor = ModernPalette.OkInk;
+            recordingStatusLabel.Text = UiStrings.T(
+                $"已保存：{Path.GetFileName(status.LastSavedFilePath)}",
+                $"Saved: {Path.GetFileName(status.LastSavedFilePath)}");
+        }
+        else
+        {
+            recordingStatusLabel.ForeColor = ModernPalette.InkMuted;
+            recordingStatusLabel.Text = UiStrings.T("无损内录保存为 WAV 到接收目录", "Saves lossless WAV into Receive folder");
+        }
+    }
+
+    private void OnLocalVolumeSliderChanged()
+    {
+        if (populatingControls)
+        {
+            return;
+        }
+
+        var percent = Math.Clamp(localVolumeSlider.Value, 0, 100);
+        var muted = percent == 0 && getSettings().LocalMuted;
+        localVolumeSlider.MutedVisual = muted;
+        localVolumeValueLabel.Text = muted
+            ? UiStrings.T("已静音", "Muted")
+            : $"{percent}%";
+        localVolumeValueLabel.ForeColor = muted ? ModernPalette.DangerInk : ModernPalette.InkSecondary;
+        receiverHost.SetLocalPlaybackVolume(percent, muted);
+    }
+
+    private async Task OnLocalVolumeSliderCommittedAsync()
+    {
+        if (populatingControls)
+        {
+            return;
+        }
+
+        var percent = Math.Clamp(localVolumeSlider.Value, 0, 100);
+        var muted = percent == 0 && getSettings().LocalMuted;
+        await saveLocalVolumeAsync(percent, muted).ConfigureAwait(true);
+    }
+
+    private async Task ToggleLocalMuteAsync()
+    {
+        var current = getSettings();
+        await saveLocalVolumeAsync(current.LocalVolumePercent, !current.LocalMuted).ConfigureAwait(true);
+    }
+
+    private void ToggleWavRecording()
+    {
+        if (receiverHost.RecordingStatus.IsRecording)
+        {
+            _ = receiverHost.StopRecording();
+            RefreshRecordingControls();
+            return;
+        }
+
+        try
+        {
+            _ = receiverHost.StartRecording(getSettings().ReceiveFolder);
+            RefreshRecordingControls();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            MessageBox.Show(ex.Message, "WinAirReceiver", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void RefreshSettingsSection(WindowsReceiverSettings settings)
@@ -1530,6 +1752,12 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void RefreshAudioDevicesFromUi()
+    {
+        RefreshAudioDevices();
+        RefreshSettingsSection(getSettings());
+    }
+
     private void RefreshAudioDevices()
     {
         cachedAudioDevices.Clear();
@@ -1541,11 +1769,12 @@ internal sealed class MainForm : Form
         {
         }
 
+        var currentSettings = getSettings();
         populatingControls = true;
         try
         {
-            PopulateAudioCombo(quickOutputSelect.Combo);
-            PopulateAudioCombo(settingsOutputSelect.Combo);
+            PopulateAudioCombo(quickOutputSelect.Combo, currentSettings);
+            PopulateAudioCombo(settingsOutputSelect.Combo, currentSettings);
         }
         finally
         {
@@ -1553,16 +1782,38 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void PopulateAudioCombo(ComboBox combo)
+    private void PopulateAudioCombo(ComboBox combo, WindowsReceiverSettings settings)
     {
         combo.Items.Clear();
-        combo.Items.Add(new AudioDeviceOption(null, true, UiStrings.T("跟随 Windows 默认输出设备", "System default output")));
+        combo.Items.Add(new AudioDeviceOption(null, null, true, UiStrings.T("跟随 Windows 默认输出设备", "System default output")));
+        var foundConfigured = false;
         foreach (var device in cachedAudioDevices)
         {
+            if (!settings.FollowDefaultAudioOutputDevice
+                && !string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId)
+                && string.Equals(device.Id, settings.AudioOutputDeviceId, StringComparison.Ordinal))
+            {
+                foundConfigured = true;
+            }
+
             var label = device.IsDefault
                 ? UiStrings.T($"{device.Name} (默认)", $"{device.Name} (default)")
                 : device.Name;
-            combo.Items.Add(new AudioDeviceOption(device.Id, false, label));
+            combo.Items.Add(new AudioDeviceOption(device.Id, device.Name, false, label));
+        }
+
+        if (!foundConfigured
+            && !settings.FollowDefaultAudioOutputDevice
+            && !string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId))
+        {
+            var resolvedName = !string.IsNullOrWhiteSpace(settings.AudioOutputDeviceName)
+                ? settings.AudioOutputDeviceName
+                : (OperatingSystem.IsWindows() ? WasapiAudioDeviceEnumerator.TryGetDeviceFriendlyName(settings.AudioOutputDeviceId) : null)
+                    ?? UiStrings.T("已选音箱", "Selected speaker");
+            var offlineLabel = UiStrings.T(
+                $"{resolvedName}（离线，暂用默认输出）",
+                $"{resolvedName} (offline, using default)");
+            combo.Items.Add(new AudioDeviceOption(settings.AudioOutputDeviceId, resolvedName, false, offlineLabel));
         }
     }
 
@@ -1599,7 +1850,7 @@ internal sealed class MainForm : Form
             return;
         }
 
-        await setAudioOutputAsync(option.DeviceId, option.FollowDefault).ConfigureAwait(true);
+        await setAudioOutputAsync(option.DeviceId, option.RawDeviceName, option.FollowDefault).ConfigureAwait(true);
     }
 
     private async Task ToggleSharingAsync()
@@ -2494,7 +2745,7 @@ internal sealed class MainForm : Form
         public override string ToString() => Label;
     }
 
-    private sealed record AudioDeviceOption(string? DeviceId, bool FollowDefault, string DisplayName)
+    private sealed record AudioDeviceOption(string? DeviceId, string? RawDeviceName, bool FollowDefault, string DisplayName)
     {
         public override string ToString() => DisplayName;
     }

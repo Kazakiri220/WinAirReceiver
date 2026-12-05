@@ -28,7 +28,13 @@ internal sealed record WindowsReceiverSettings
 
     public string? AudioOutputDeviceId { get; init; }
 
+    public string? AudioOutputDeviceName { get; init; }
+
     public bool FollowDefaultAudioOutputDevice { get; init; } = true;
+
+    public int LocalVolumePercent { get; init; } = 100;
+
+    public bool LocalMuted { get; init; }
 
     public bool StartReceiverOnLaunch { get; init; } = true;
 

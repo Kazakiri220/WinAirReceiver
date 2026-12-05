@@ -2254,6 +2254,7 @@ internal static class WindowsSmokeCommand
                 _ => Task.CompletedTask,
                 _ => Task.CompletedTask,
                 () => Task.CompletedTask,
+                (_, _, _) => Task.CompletedTask,
                 (_, _) => Task.CompletedTask,
                 _ => Task.CompletedTask,
                 lang =>
@@ -2301,7 +2302,7 @@ internal static class WindowsSmokeCommand
 
             settings = settings with { UiTheme = ModernPalette.DarkTheme };
             ModernPalette.ApplyTheme(ModernPalette.DarkTheme);
-            foreach (var tab in new[] { MainTab.Exchange, MainTab.Settings })
+            foreach (var tab in new[] { MainTab.Exchange, MainTab.NowPlaying, MainTab.Settings })
             {
                 form.ShowTab(tab);
                 Application.DoEvents();
@@ -2313,7 +2314,7 @@ internal static class WindowsSmokeCommand
             settings = settings with { UiLanguage = UiStrings.English, UiTheme = ModernPalette.LightTheme };
             ModernPalette.ApplyTheme(ModernPalette.LightTheme);
             UiStrings.ApplyPreference(UiStrings.English);
-            foreach (var tab in new[] { MainTab.Exchange, MainTab.Settings })
+            foreach (var tab in new[] { MainTab.Exchange, MainTab.NowPlaying, MainTab.Settings })
             {
                 form.ShowTab(tab);
                 Application.DoEvents();
