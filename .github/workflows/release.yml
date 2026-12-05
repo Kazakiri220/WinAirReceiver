@@ -3,7 +3,11 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]*'
+      - '[0-9]*'
+  release:
+    types:
+      - published
   workflow_dispatch:
     inputs:
       version:
@@ -13,6 +17,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   package-and-release:
@@ -35,11 +43,15 @@ jobs:
       - name: Package single-file release archive
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $env:GITHUB_REF_NAME.TrimStart('v')
+          $rawTag = if ('${{ github.event_name }}' -eq 'release') {
+            '${{ github.event.release.tag_name }}'
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $env:GITHUB_REF_NAME
           } else {
             '${{ inputs.version }}'
           }
+          $version = $rawTag.TrimStart('v', 'V')
+          "RELEASE_TAG=$rawTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & .\scripts\package-release.ps1 -Version $version
 
@@ -52,9 +64,10 @@ jobs:
             artifacts/release-package/WinAirReceiver-*-win-x64-SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           files: |
             artifacts/release-package/WinAirReceiver-*-win-x64.zip
