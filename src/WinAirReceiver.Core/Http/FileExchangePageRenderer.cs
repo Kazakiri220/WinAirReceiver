@@ -38,7 +38,10 @@ internal static class FileExchangePageRenderer
 
         // Files card
         builder.AppendLine("<section class=\"card\" aria-labelledby=\"files-title\">");
-        builder.Append(CultureInfo.InvariantCulture, $"<h2 id=\"files-title\">{WebUtility.HtmlEncode(filesHeading)}</h2>");
+        builder.Append(CultureInfo.InvariantCulture, $"<h2 id=\"files-title\"><span>{WebUtility.HtmlEncode(filesHeading)}</span>");
+        var bundleStyle = snapshot.Files.Count >= 2 ? string.Empty : " style=\"display:none\"";
+        builder.Append(CultureInfo.InvariantCulture, $"<a id=\"bundle-btn\" class=\"btn btn-soft\" download href=\"/x/{escapedToken}/bundle.zip\"{bundleStyle}>{(zh ? "全部打包下载 (.zip)" : "Download all (.zip)")}</a>");
+        builder.AppendLine("</h2>");
         builder.AppendLine("<ul id=\"file-list\" class=\"files\" aria-label=\"Shared files\">");
         foreach (var file in snapshot.Files)
         {
@@ -223,6 +226,7 @@ document.addEventListener('click',e=>{
 });
 function renderFiles(files){
   const ul=document.getElementById('file-list');if(!ul)return;
+  const bbtn=document.getElementById('bundle-btn');if(bbtn)bbtn.style.display=(files&&files.length>=2)?'':'none';
   ul.replaceChildren();
   if(!files||files.length===0){
     const li=document.createElement('li');li.className='muted';li.textContent=T.noFiles;ul.appendChild(li);return;

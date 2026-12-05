@@ -20,6 +20,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private static readonly TimeSpan ActivePlaybackRecoveryRecheckDelay = TimeSpan.FromSeconds(5);
 
     private readonly SynchronizationContext uiContext;
+    private readonly string? explicitConfigDirectory;
     private readonly WindowsReceiverSettingsStore settingsStore;
     private readonly FileExchangeCoordinator fileExchangeCoordinator;
     private readonly ReceiverHost receiverHost;
@@ -54,10 +55,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     public TrayApplicationContext(
         string? configDirectory = null,
-        NativeIntegrationStartupOptions? nativeIntegrationOptions = null)
+        NativeIntegrationStartupOptions? nativeIntegrationOptions = null,
+        bool startMinimized = false)
     {
         uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         var hasCommandLineConfigDirectory = !string.IsNullOrWhiteSpace(configDirectory);
+        explicitConfigDirectory = hasCommandLineConfigDirectory ? configDirectory : null;
         settingsStore = hasCommandLineConfigDirectory
             ? new WindowsReceiverSettingsStore(Path.Combine(configDirectory!, "settings.json"))
             : new WindowsReceiverSettingsStore();
@@ -66,6 +69,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ? settingsStore.Save(loadResult.Settings with { ConfigDirectory = configDirectory! })
             : loadResult.Settings;
         UiStrings.ApplyPreference(settings.UiLanguage);
+        ModernPalette.ApplyTheme(settings.UiTheme);
 
         fileExchangeCoordinator = new FileExchangeCoordinator(uiContext);
         fileExchangeCoordinator.MessageReceived += FileExchangeMessageReceived;
@@ -167,7 +171,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 string.Join(Environment.NewLine, settings.ValidationWarnings));
         }
 
-        ShowMainForm(MainTab.Exchange);
+        if (!startMinimized)
+        {
+            ShowMainForm(MainTab.Exchange);
+        }
 
         _ = ConfigureMqttAtStartupAsync();
 
@@ -524,6 +531,28 @@ internal sealed class TrayApplicationContext : ApplicationContext
         await Task.CompletedTask.ConfigureAwait(true);
     }
 
+    private async Task SetUiThemeAsync(string theme)
+    {
+        var updated = settingsStore.Save(settings with { UiTheme = theme });
+        settings = updated;
+        ModernPalette.ApplyTheme(settings.UiTheme);
+        UpdateMenu();
+        await Task.CompletedTask.ConfigureAwait(true);
+    }
+
+    private Task SetRunAtLoginAsync(bool enabled)
+    {
+        if (!WindowsStartupRegistrar.TrySetEnabled(enabled, explicitConfigDirectory, out var error))
+        {
+            ShowError(
+                UiStrings.T("无法修改开机启动", "Could not update Windows startup setting."),
+                error ?? UiStrings.T("写入系统启动项失败。", "Could not update startup registry entry."));
+        }
+
+        mainForm?.RefreshState();
+        return Task.CompletedTask;
+    }
+
     private async Task SetPersistentUploadAsync(bool enabled)
     {
         var updated = enabled && !settings.LocalWebServiceEnabled
@@ -706,6 +735,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         await receiverHost.StopAsync().ConfigureAwait(true);
         settings = settingsStore.Reset(settings.ConfigDirectory);
         UiStrings.ApplyPreference(settings.UiLanguage);
+        ModernPalette.ApplyTheme(settings.UiTheme);
         await ConfigureMqttAsync(showErrors: false).ConfigureAwait(true);
         diagnosticsForm?.RefreshSnapshot();
         if (restartAfterReset)
@@ -767,6 +797,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 SetAudioOutputDeviceAsync,
                 SetStartOnLaunchAsync,
                 SetUiLanguageAsync,
+                SetUiThemeAsync,
+                WindowsStartupRegistrar.IsEnabled,
+                SetRunAtLoginAsync,
                 SetPersistentUploadAsync,
                 SetStatusPageAsync,
                 ChangeReceiveFolderAsync,

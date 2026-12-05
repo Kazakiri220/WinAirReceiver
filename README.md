@@ -12,12 +12,12 @@ WinAirReceiver is a lightweight local-network **AirPlay audio receiver and LAN f
   - Shows your Windows PC directly in the iPhone, iPad, or Mac AirPlay audio picker.
   - Displays live track metadata, album artwork, and playback progress, integrates with the Windows system media overlay, and maps keyboard media keys (`Prev`, `Play/Pause`, `Next`) back to your phone.
 - **QR & Join-Code File + Text Exchange**
-  - Generates a local QR code and join code so any iPhone, Android phone, or second PC can scan with its camera and exchange files (multi-file upload with live progress bar, up to 4 GB per file) and text/clipboard snippets right in the browser — no mobile app needed.
+  - Generates a local QR code and join code; drag and drop files or press `Ctrl + V` on your PC to paste a screenshot or copied files directly into the share list. Any iPhone, Android phone, or second PC can scan the QR code to send/receive files (multi-file upload progress bar and 1-click `.zip` bundle download, up to 4 GB per file) and text/clipboard snippets right in the browser — no mobile app needed.
 - **One-Tap iOS Shortcuts Upload**
   - Optional persistent upload endpoint lets you add a Share Sheet action in Apple's Shortcuts app so photos and files go straight from your iPhone to your PC in one tap.
 - **Built-in Extras**
-  - Portable single-file executable for Windows 10 2004+ (x64); closing the window minimizes quietly to the system tray.
-  - 1-click English / 简体中文 switching, audio output device selector, custom receiver name and AirPlay password, LAN Now Playing web dashboard, optional Home Assistant (MQTT) state publishing, 1-click firewall and discovery diagnostics, and an experimental mode to cast PC audio to AirPlay speakers.
+  - Portable single-file executable for Windows 10 2004+ (x64); closing the window minimizes quietly to the system tray, with a Settings toggle to launch minimized at Windows sign-in.
+  - 1-click English / 简体中文 switching, Light / Dark mode (follows Windows theme automatically by default), audio output device selector, custom receiver name and AirPlay password, LAN Now Playing web dashboard, optional Home Assistant (MQTT) state publishing, 1-click firewall and discovery diagnostics, and an experimental mode to cast PC audio to AirPlay speakers.
 
 ---
 
@@ -27,7 +27,7 @@ WinAirReceiver is a lightweight local-network **AirPlay audio receiver and LAN f
 2. When Windows Firewall prompts on first run, allow access on **Private networks**.
 3. Make sure your phone and PC are on the same Wi-Fi / LAN:
    - **Stream Music**: Open Control Center on your iPhone → tap the AirPlay icon on the audio card → select your PC (defaults to `Windows AirPlay`).
-   - **Share Files & Text**: Switch to the **Exchange** tab, click **Start Sharing** (or drag and drop files into the window), and scan the QR code with your phone camera to send/receive files and clipboard text.
+   - **Share Files & Text**: Switch to the **Exchange** tab, click **Start Sharing** (or drag and drop files / press `Ctrl + V` to paste screenshots or files), and scan the QR code with your phone camera to exchange files, download multi-file `.zip` bundles, and sync clipboard text.
 4. Clicking the window close button (`×`) hides WinAirReceiver to the system tray so AirPlay stays ready in the background. Right-click the tray icon and choose **Exit** to close completely.
 
 ---

@@ -2227,11 +2227,17 @@ internal static class WindowsSmokeCommand
         try
         {
             UiStrings.ApplyPreference(UiStrings.Chinese);
+            ModernPalette.ApplyTheme(ModernPalette.LightTheme);
             using var coordinator = new FileExchangeCoordinator(new SynchronizationContext());
             using var receiverHost = new ReceiverHost(coordinator);
             var senderBrowser = new Sender.RaopSenderTargetBrowser();
-            var settings = new WindowsReceiverSettings { UiLanguage = UiStrings.Chinese };
+            var settings = new WindowsReceiverSettings
+            {
+                UiLanguage = UiStrings.Chinese,
+                UiTheme = ModernPalette.LightTheme
+            };
             var notifState = NotificationRegistrationState.NotAttempted(portableMode: false, portableReason: null);
+            var runAtLogin = false;
             coordinator.TryStart([tempFile], allowUploads: true, DateTimeOffset.UtcNow, customJoinCode: "884210");
             coordinator.TrySendFromPc("https://example.com/demo — 来自电脑的文本消息", DateTimeOffset.UtcNow);
 
@@ -2254,6 +2260,18 @@ internal static class WindowsSmokeCommand
                 {
                     settings = settings with { UiLanguage = lang };
                     UiStrings.ApplyPreference(lang);
+                    return Task.CompletedTask;
+                },
+                theme =>
+                {
+                    settings = settings with { UiTheme = theme };
+                    ModernPalette.ApplyTheme(theme);
+                    return Task.CompletedTask;
+                },
+                () => runAtLogin,
+                enabled =>
+                {
+                    runAtLogin = enabled;
                     return Task.CompletedTask;
                 },
                 _ => Task.CompletedTask,
@@ -2281,7 +2299,19 @@ internal static class WindowsSmokeCommand
                 bitmap.Save(Path.Combine(outputDirectory, $"{tab}-zh.png"), System.Drawing.Imaging.ImageFormat.Png);
             }
 
-            settings = settings with { UiLanguage = UiStrings.English };
+            settings = settings with { UiTheme = ModernPalette.DarkTheme };
+            ModernPalette.ApplyTheme(ModernPalette.DarkTheme);
+            foreach (var tab in new[] { MainTab.Exchange, MainTab.Settings })
+            {
+                form.ShowTab(tab);
+                Application.DoEvents();
+                using var bitmap = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(bitmap, new Rectangle(0, 0, form.Width, form.Height));
+                bitmap.Save(Path.Combine(outputDirectory, $"{tab}-dark-zh.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+
+            settings = settings with { UiLanguage = UiStrings.English, UiTheme = ModernPalette.LightTheme };
+            ModernPalette.ApplyTheme(ModernPalette.LightTheme);
             UiStrings.ApplyPreference(UiStrings.English);
             foreach (var tab in new[] { MainTab.Exchange, MainTab.Settings })
             {
@@ -2298,6 +2328,7 @@ internal static class WindowsSmokeCommand
         finally
         {
             UiStrings.ApplyPreference(UiStrings.Auto);
+            ModernPalette.ApplyTheme(ModernPalette.AutoTheme);
             senderCoordinator.DisposeAsync().AsTask().GetAwaiter().GetResult();
             if (File.Exists(tempFile))
             {

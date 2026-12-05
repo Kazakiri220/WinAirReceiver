@@ -50,7 +50,7 @@ internal sealed class FileSliceResponseBody : IHttpResponseBody
         this.progressTimeout = resolvedProgressTimeout;
     }
 
-    public long Length => length;
+    public long? Length => length;
 
     public ValueTask WriteToAsync(Stream destination, CancellationToken cancellationToken)
     {

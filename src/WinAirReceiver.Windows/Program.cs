@@ -38,7 +38,10 @@ internal static class Program
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new TrayApplicationContext(configDirectory, nativeIntegrationOptions));
+            Application.Run(new TrayApplicationContext(
+                configDirectory,
+                nativeIntegrationOptions,
+                startMinimized: HasOption(args, "--minimized")));
             return 0;
         }
         catch (Exception ex) when (ex is IOException

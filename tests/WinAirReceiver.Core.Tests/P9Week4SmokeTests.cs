@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -439,8 +440,64 @@ public static class P9Week4SmokeTests
         }, logger).ConfigureAwait(false);
     }
 
+    public static async Task<bool> BundleZipStreamsMultipleFilesWithinLeaseCapAsync()
+    {
+        var items = new[]
+        {
+            (Id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01", Name: "photo.jpg", Data: new byte[] { 1, 2, 3, 4, 5 }),
+            (Id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa02", Name: "中文文档.txt", Data: Encoding.UTF8.GetBytes("hello 中文")),
+            (Id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa03", Name: "clip.png", Data: Enumerable.Range(0, 4096).Select(i => (byte)(i % 251)).ToArray()),
+            (Id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa04", Name: "dup.txt", Data: Encoding.UTF8.GetBytes("first dup")),
+            (Id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05", Name: "dup.txt", Data: Encoding.UTF8.GetBytes("second dup"))
+        };
+        var provider = new BundleTestExchangeProvider(items);
+        var sanitizedRoute = HttpRouteLogSanitizer.Sanitize($"/x/{Token}/bundle.zip?extra=1");
+
+        return await WithServerAsync(
+            provider,
+            new TestMultipartHandler(),
+            fileUploadEnabled: false,
+            async port =>
+            {
+                using var client = new HttpClient();
+                using var headRequest = new HttpRequestMessage(HttpMethod.Head, $"http://127.0.0.1:{port}/x/{Token}/bundle.zip");
+                using var headResponse = await client.SendAsync(headRequest).ConfigureAwait(false);
+                var headBytes = await headResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+
+                using var getResponse = await client.GetAsync($"http://127.0.0.1:{port}/x/{Token}/bundle.zip").ConfigureAwait(false);
+                var zipBytes = await getResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+
+                await using var ms = new MemoryStream(zipBytes);
+                using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
+                var entries = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                foreach (var entry in archive.Entries)
+                {
+                    await using var entryStream = await entry.OpenAsync().ConfigureAwait(false);
+                    await using var copy = new MemoryStream();
+                    await entryStream.CopyToAsync(copy).ConfigureAwait(false);
+                    entries[entry.FullName] = copy.ToArray();
+                }
+
+                var pageHtml = await client.GetStringAsync($"http://127.0.0.1:{port}/x/{Token}/").ConfigureAwait(false);
+
+                return sanitizedRoute == "/x/{token}/bundle.zip"
+                    && headResponse.StatusCode == HttpStatusCode.OK
+                    && headBytes.Length == 0
+                    && getResponse.StatusCode == HttpStatusCode.OK
+                    && pageHtml.Contains($"/x/{Token}/bundle.zip", StringComparison.Ordinal)
+                    && archive.Entries.Count == 5
+                    && entries["photo.jpg"].SequenceEqual(items[0].Data)
+                    && entries["中文文档.txt"].SequenceEqual(items[1].Data)
+                    && entries["clip.png"].SequenceEqual(items[2].Data)
+                    && entries["dup.txt"].SequenceEqual(items[3].Data)
+                    && entries["dup (1).txt"].SequenceEqual(items[4].Data)
+                    && provider.ActiveLeases == 0
+                    && provider.MaxConcurrentLeases == 1;
+            }).ConfigureAwait(false);
+    }
+
     private static async Task<WireResponse> SendWithNewServerAsync(
-        TestFileExchangeProvider provider,
+        IFileExchangeProvider provider,
         IUploadHandler handler,
         bool fileUploadEnabled,
         string method,
@@ -453,7 +510,7 @@ public static class P9Week4SmokeTests
     }
 
     private static async Task<T> WithServerAsync<T>(
-        TestFileExchangeProvider provider,
+        IFileExchangeProvider provider,
         IUploadHandler handler,
         bool fileUploadEnabled,
         Func<int, Task<T>> action,
@@ -629,6 +686,76 @@ public static class P9Week4SmokeTests
                 && FileExchangeSecrets.AreJoinCodesEqual(code, Code)
                 ? JoinCodeRedemptionResult.Success(Token)
                 : JoinCodeRedemptionResult.Rejected();
+        }
+    }
+
+    private sealed class BundleTestExchangeProvider : IFileExchangeProvider
+    {
+        private readonly Dictionary<string, (SharedFileSnapshot Snap, byte[] Bytes)> fileMap;
+        private readonly FileExchangeSnapshot snapshot;
+        private int activeLeases;
+        private int maxConcurrentLeases;
+
+        public BundleTestExchangeProvider((string Id, string Name, byte[] Data)[] items)
+        {
+            var timestamp = new DateTimeOffset(2026, 7, 1, 12, 0, 0, TimeSpan.Zero);
+            var snapshots = new List<SharedFileSnapshot>(items.Length);
+            fileMap = new Dictionary<string, (SharedFileSnapshot, byte[])>(StringComparer.Ordinal);
+            foreach (var item in items)
+            {
+                var snap = new SharedFileSnapshot(item.Id, item.Name, item.Data.Length, timestamp);
+                snapshots.Add(snap);
+                fileMap[item.Id] = (snap, item.Data);
+            }
+
+            snapshot = new FileExchangeSnapshot("bundle-session", DateTimeOffset.UtcNow.AddMinutes(5), false, snapshots);
+        }
+
+        public int ActiveLeases => Volatile.Read(ref activeLeases);
+
+        public int MaxConcurrentLeases => Volatile.Read(ref maxConcurrentLeases);
+
+        public FileExchangeSnapshot? TryGetSnapshot(string token, DateTimeOffset now) =>
+            string.Equals(token, Token, StringComparison.Ordinal) ? snapshot : null;
+
+        public ValueTask<FileExchangeOpenResult> OpenReadAsync(string token, string fileId, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            if (!string.Equals(token, Token, StringComparison.Ordinal)
+                || !fileMap.TryGetValue(fileId, out var entry))
+            {
+                return ValueTask.FromResult(FileExchangeOpenResult.Failure(FileExchangeOpenStatus.NotFound));
+            }
+
+            var current = Interlocked.Increment(ref activeLeases);
+            UpdateMax(ref maxConcurrentLeases, current);
+            var lease = new SharedFileReadLease(
+                new MemoryStream(entry.Bytes, writable: false),
+                entry.Snap.Length,
+                entry.Snap.DisplayName,
+                entry.Snap.LastWriteTimeUtc,
+                () =>
+                {
+                    Interlocked.Decrement(ref activeLeases);
+                    return ValueTask.CompletedTask;
+                });
+            return ValueTask.FromResult(FileExchangeOpenResult.Success(lease));
+        }
+
+        public JoinCodeRedemptionResult RedeemJoinCode(string code, string? remoteIp, DateTimeOffset now) =>
+            JoinCodeRedemptionResult.Rejected();
+
+        private static void UpdateMax(ref int target, int value)
+        {
+            int observed;
+            do
+            {
+                observed = Volatile.Read(ref target);
+                if (value <= observed)
+                {
+                    return;
+                }
+            }
+            while (Interlocked.CompareExchange(ref target, value, observed) != observed);
         }
     }
 

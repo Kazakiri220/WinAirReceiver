@@ -55,6 +55,12 @@ public static class HttpRouteLogSanitizer
                 return "/x/{token}/state";
             }
 
+            if (segments.Length > 3
+                && string.Equals(segments[3], "bundle.zip", StringComparison.Ordinal))
+            {
+                return "/x/{token}/bundle.zip";
+            }
+
             return "/x/{token}";
         }
 

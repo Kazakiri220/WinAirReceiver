@@ -8,6 +8,7 @@ public enum FileExchangeRouteKind
     Page,
     State,
     Messages,
+    Bundle,
     File,
     Upload
 }
@@ -93,6 +94,13 @@ public static class FileExchangeRouteParser
             return true;
         }
 
+        if (segments.Length == 4
+            && string.Equals(segments[3], "bundle.zip", StringComparison.Ordinal))
+        {
+            route = new FileExchangeRoute(FileExchangeRouteKind.Bundle, token, null, null);
+            return true;
+        }
+
         if (segments.Length != 6
             || !string.Equals(segments[3], "files", StringComparison.Ordinal)
             || !FileExchangeSecrets.IsValidFileId(segments[4])
@@ -113,6 +121,7 @@ public static class FileExchangeRouteParser
             FileExchangeRouteKind.Page => "GET",
             FileExchangeRouteKind.State => "GET",
             FileExchangeRouteKind.Messages => "POST",
+            FileExchangeRouteKind.Bundle => "GET, HEAD",
             FileExchangeRouteKind.File => "GET, HEAD",
             FileExchangeRouteKind.Upload => "POST",
             _ => string.Empty
@@ -127,6 +136,8 @@ public static class FileExchangeRouteParser
             FileExchangeRouteKind.Page => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.State => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.Messages => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase),
+            FileExchangeRouteKind.Bundle => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.File => string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase),
             FileExchangeRouteKind.Upload => string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase),

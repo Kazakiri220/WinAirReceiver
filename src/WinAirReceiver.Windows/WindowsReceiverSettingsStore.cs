@@ -184,6 +184,7 @@ internal sealed class WindowsReceiverSettingsStore
                 : settings.AudioOutputDeviceId,
             FollowDefaultAudioOutputDevice = settings.FollowDefaultAudioOutputDevice || string.IsNullOrWhiteSpace(settings.AudioOutputDeviceId),
             UiLanguage = NormalizeUiLanguage(settings.UiLanguage),
+            UiTheme = NormalizeUiTheme(settings.UiTheme),
             LocalWebServiceEnabled = settings.LocalWebServiceEnabled,
             FileUploadEnabled = settings.FileUploadEnabled,
             StatusPageEnabled = settings.StatusPageEnabled,
@@ -371,6 +372,11 @@ internal sealed class WindowsReceiverSettingsStore
         }
 
         return "auto";
+    }
+
+    private static string NormalizeUiTheme(string? value)
+    {
+        return ModernPalette.NormalizePreference(value);
     }
 
     private static string? UnprotectPassword(string? plaintext, string? protectedValue)

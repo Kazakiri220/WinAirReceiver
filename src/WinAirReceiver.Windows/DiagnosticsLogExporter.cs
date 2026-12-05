@@ -86,7 +86,8 @@ internal static class DiagnosticsLogExporter
             settings.AudioOutputDeviceId,
             settings.FollowDefaultAudioOutputDevice,
             settings.StartReceiverOnLaunch,
-            settings.UiLanguage
+            settings.UiLanguage,
+            settings.UiTheme
         };
     }
 

@@ -35,6 +35,9 @@ internal sealed class MainForm : Form
     private readonly Func<string?, bool, Task> setAudioOutputAsync;
     private readonly Func<bool, Task> setStartOnLaunchAsync;
     private readonly Func<string, Task> setUiLanguageAsync;
+    private readonly Func<string, Task> setUiThemeAsync;
+    private readonly Func<bool> isRunAtLoginEnabled;
+    private readonly Func<bool, Task> setRunAtLoginAsync;
     private readonly Func<bool, Task> setPersistentUploadAsync;
     private readonly Func<bool, Task> setStatusPageAsync;
     private readonly Func<Task> changeReceiveFolderAsync;
@@ -81,6 +84,7 @@ internal sealed class MainForm : Form
     private readonly Label exchangeMetaLabel;
     private readonly ModernToggle allowIncomingToggle;
     private readonly ModernButton addFilesBtn;
+    private readonly ModernButton pasteClipboardBtn;
     private readonly ModernButton removeFilesBtn;
     private readonly ModernButton openFolderBtn;
     private readonly ListBox sharedFileListBox;
@@ -114,6 +118,8 @@ internal sealed class MainForm : Form
     private readonly Label leftSettingsTitle;
     private readonly Label uiLanguageLabel;
     private readonly ModernSelect uiLanguageSelect;
+    private readonly Label uiThemeLabel;
+    private readonly ModernSelect uiThemeSelect;
     private readonly Label nameSettingLabel;
     private readonly ModernTextBox receiverNameBox;
     private readonly ModernButton saveNameBtn;
@@ -124,6 +130,7 @@ internal sealed class MainForm : Form
     private readonly Label outputSettingLabel;
     private readonly ModernSelect settingsOutputSelect;
     private readonly ModernToggle startOnLaunchToggle;
+    private readonly ModernToggle runAtLoginToggle;
     private readonly Label notificationSettingLabel;
     private readonly Label notificationStatusLabel;
     private readonly ModernButton enableNotificationBtn;
@@ -153,6 +160,7 @@ internal sealed class MainForm : Form
     private string? previewUrlOverride;
     private ReceiverHostState? previewHostStateOverride;
     private string? lastStateToolTip;
+    private string? clipboardStagingDir;
     private Image? currentQrImage;
     private Image? currentArtwork;
     private int artworkDecodeVersion;
@@ -175,6 +183,9 @@ internal sealed class MainForm : Form
         Func<string?, bool, Task> setAudioOutputAsync,
         Func<bool, Task> setStartOnLaunchAsync,
         Func<string, Task> setUiLanguageAsync,
+        Func<string, Task> setUiThemeAsync,
+        Func<bool> isRunAtLoginEnabled,
+        Func<bool, Task> setRunAtLoginAsync,
         Func<bool, Task> setPersistentUploadAsync,
         Func<bool, Task> setStatusPageAsync,
         Func<Task> changeReceiveFolderAsync,
@@ -203,6 +214,9 @@ internal sealed class MainForm : Form
         this.setAudioOutputAsync = setAudioOutputAsync;
         this.setStartOnLaunchAsync = setStartOnLaunchAsync;
         this.setUiLanguageAsync = setUiLanguageAsync;
+        this.setUiThemeAsync = setUiThemeAsync;
+        this.isRunAtLoginEnabled = isRunAtLoginEnabled;
+        this.setRunAtLoginAsync = setRunAtLoginAsync;
         this.setPersistentUploadAsync = setPersistentUploadAsync;
         this.setStatusPageAsync = setStatusPageAsync;
         this.changeReceiveFolderAsync = changeReceiveFolderAsync;
@@ -233,6 +247,7 @@ internal sealed class MainForm : Form
         ForeColor = ModernPalette.Ink;
         Font = uiFont;
         DoubleBuffered = true;
+        KeyPreview = true;
         AllowDrop = true;
         DragEnter += OnFilesDragEnter;
         DragDrop += OnFilesDragDrop;
@@ -311,6 +326,10 @@ internal sealed class MainForm : Form
         addFilesBtn.Height = S(30);
         addFilesBtn.Anchor = AnchorStyles.Left;
         addFilesBtn.Margin = SP(0, 0, 6, 0);
+        pasteClipboardBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, async () => await PasteFromClipboardAsync(allowTextFallback: false, showEmptyHint: true).ConfigureAwait(true));
+        pasteClipboardBtn.Height = S(30);
+        pasteClipboardBtn.Anchor = AnchorStyles.Left;
+        pasteClipboardBtn.Margin = SP(0, 0, 6, 0);
         removeFilesBtn = CreateButton(ModernButtonKind.Ghost, string.Empty, async () => await RemoveSelectedFilesAsync().ConfigureAwait(true));
         removeFilesBtn.Height = S(30);
         removeFilesBtn.Anchor = AnchorStyles.Left;
@@ -434,6 +453,10 @@ internal sealed class MainForm : Form
         uiLanguageSelect = new ModernSelect { Dock = DockStyle.Fill, Font = uiFont };
         uiLanguageSelect.Combo.SelectedIndexChanged += async (_, _) => await OnLanguageComboChangedAsync().ConfigureAwait(true);
 
+        uiThemeLabel = new Label { ForeColor = ModernPalette.InkMuted, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        uiThemeSelect = new ModernSelect { Dock = DockStyle.Fill, Font = uiFont };
+        uiThemeSelect.Combo.SelectedIndexChanged += async (_, _) => await OnThemeComboChangedAsync().ConfigureAwait(true);
+
         nameSettingLabel = new Label { ForeColor = ModernPalette.InkMuted, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         receiverNameBox = new ModernTextBox(readOnly: false) { Dock = DockStyle.Fill, Font = uiFont };
         saveNameBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, async () => await saveReceiverNameAsync(receiverNameBox.Text).ConfigureAwait(true));
@@ -460,6 +483,15 @@ internal sealed class MainForm : Form
             if (!populatingControls)
             {
                 await setStartOnLaunchAsync(startOnLaunchToggle.Checked).ConfigureAwait(true);
+            }
+        };
+
+        runAtLoginToggle = new ModernToggle { AutoSize = true, Font = uiFont, Margin = SP(0, 4, 0, 0) };
+        runAtLoginToggle.CheckedChanged += async (_, _) =>
+        {
+            if (!populatingControls)
+            {
+                await setRunAtLoginAsync(runAtLoginToggle.Checked).ConfigureAwait(true);
             }
         };
 
@@ -523,8 +555,11 @@ internal sealed class MainForm : Form
         receiverHost.RemoteControlChanged += (_, _) => SafeUi(RefreshNowPlayingOnly);
         senderCoordinator.StatusChanged += (_, _) => SafeUi(RefreshView);
         UiStrings.LanguageChanged += OnUiLanguageChanged;
+        ModernPalette.ThemeChanged += OnModernPaletteThemeChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnSystemUserPreferenceChanged;
 
         ApplyLanguage();
+        ApplyTheme();
         SwitchTab(MainTab.Exchange);
         RefreshAudioDevices();
         RefreshView();
@@ -579,6 +614,7 @@ internal sealed class MainForm : Form
     {
         base.OnHandleCreated(e);
         TryApplyRoundedWindowCorners();
+        TryApplyImmersiveDarkTitleBar();
     }
 
     protected override void OnShown(EventArgs e)
@@ -608,11 +644,44 @@ internal sealed class MainForm : Form
         base.OnFormClosing(e);
     }
 
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.V && activeTab == MainTab.Exchange)
+        {
+            var inputFocused = joinCodeBox.IsInputFocused || messageInputBox.IsInputFocused;
+            if (!inputFocused)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                _ = PasteFromClipboardAsync(allowTextFallback: true, showEmptyHint: false);
+                return;
+            }
+
+            try
+            {
+                if (!Clipboard.ContainsText() && (Clipboard.ContainsImage() || Clipboard.ContainsFileDropList()))
+                {
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                    _ = PasteFromClipboardAsync(allowTextFallback: false, showEmptyHint: false);
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is ExternalException or InvalidOperationException)
+            {
+            }
+        }
+
+        base.OnKeyDown(e);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             UiStrings.LanguageChanged -= OnUiLanguageChanged;
+            ModernPalette.ThemeChanged -= OnModernPaletteThemeChanged;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemUserPreferenceChanged;
             refreshTimer.Stop();
             refreshTimer.Dispose();
             headerToolTip.Dispose();
@@ -624,6 +693,7 @@ internal sealed class MainForm : Form
             titleFont.Dispose();
             sectionFont.Dispose();
             smallFont.Dispose();
+            TryDeleteClipboardStagingDir();
         }
 
         base.Dispose(disposing);
@@ -695,16 +765,18 @@ internal sealed class MainForm : Form
         filesLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, S(38)));
         filesLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var fileBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = ModernPalette.CardBg, Margin = Padding.Empty };
+        var fileBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = ModernPalette.CardBg, Margin = Padding.Empty };
+        fileBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fileBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fileBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fileBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fileBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         fileBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         fileBar.Controls.Add(addFilesBtn, 0, 0);
-        fileBar.Controls.Add(removeFilesBtn, 1, 0);
-        fileBar.Controls.Add(openFolderBtn, 2, 0);
-        fileBar.Controls.Add(receivedNoticeLabel, 3, 0);
+        fileBar.Controls.Add(pasteClipboardBtn, 1, 0);
+        fileBar.Controls.Add(removeFilesBtn, 2, 0);
+        fileBar.Controls.Add(openFolderBtn, 3, 0);
+        fileBar.Controls.Add(receivedNoticeLabel, 4, 0);
 
         var fileContainer = new Panel { Dock = DockStyle.Fill, BackColor = ModernPalette.CardBg, Margin = SP(0, 4, 0, 0) };
         fileContainer.Controls.Add(sharedFileListBox);
@@ -813,7 +885,7 @@ internal sealed class MainForm : Form
 
         // Left card: General & Audio
         var leftCard = new RoundedCardPanel { Dock = DockStyle.Fill, Margin = SP(0, 0, 14, 0) };
-        var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 8, BackColor = ModernPalette.CardBg };
+        var left = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, BackColor = ModernPalette.CardBg };
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(128)));
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -822,13 +894,14 @@ internal sealed class MainForm : Form
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         AddSettingRow(left, 1, uiLanguageLabel, uiLanguageSelect);
+        AddSettingRow(left, 2, uiThemeLabel, uiThemeSelect);
 
         var namePanel = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill, AutoSize = true, BackColor = ModernPalette.CardBg };
         namePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         namePanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         namePanel.Controls.Add(receiverNameBox, 0, 0);
         namePanel.Controls.Add(saveNameBtn, 1, 0);
-        AddSettingRow(left, 2, nameSettingLabel, namePanel);
+        AddSettingRow(left, 3, nameSettingLabel, namePanel);
 
         var pwPanel = new TableLayoutPanel { ColumnCount = 3, Dock = DockStyle.Fill, AutoSize = true, BackColor = ModernPalette.CardBg };
         pwPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -837,18 +910,22 @@ internal sealed class MainForm : Form
         pwPanel.Controls.Add(airPlayPasswordBox, 0, 0);
         pwPanel.Controls.Add(setPasswordBtn, 1, 0);
         pwPanel.Controls.Add(clearPasswordBtn, 2, 0);
-        AddSettingRow(left, 3, passwordSettingLabel, pwPanel);
+        AddSettingRow(left, 4, passwordSettingLabel, pwPanel);
 
-        AddSettingRow(left, 4, outputSettingLabel, settingsOutputSelect);
+        AddSettingRow(left, 5, outputSettingLabel, settingsOutputSelect);
 
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute, S(36)));
-        left.Controls.Add(startOnLaunchToggle, 0, 5);
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, S(34)));
+        left.Controls.Add(startOnLaunchToggle, 0, 6);
         left.SetColumnSpan(startOnLaunchToggle, 2);
+
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, S(34)));
+        left.Controls.Add(runAtLoginToggle, 0, 7);
+        left.SetColumnSpan(runAtLoginToggle, 2);
 
         var notifPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = ModernPalette.CardBg };
         notifPanel.Controls.Add(notificationStatusLabel);
         notifPanel.Controls.Add(enableNotificationBtn);
-        AddSettingRow(left, 6, notificationSettingLabel, notifPanel);
+        AddSettingRow(left, 8, notificationSettingLabel, notifPanel);
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         leftCard.Controls.Add(left);
 
@@ -915,9 +992,10 @@ internal sealed class MainForm : Form
         allowIncomingToggle.Text = UiStrings.T("允许手机发文件/文本", "Allow incoming files & text");
 
         addFilesBtn.Text = UiStrings.T("添加文件...", "Add Files...");
+        pasteClipboardBtn.Text = UiStrings.T("粘贴", "Paste");
         removeFilesBtn.Text = UiStrings.T("移除", "Remove");
         openFolderBtn.Text = UiStrings.T("接收目录", "Open Folder");
-        filesEmptyLabel.Text = UiStrings.T("拖拽文件到此处，或点击上方「添加文件」", "Drag & drop files here, or click Add Files");
+        filesEmptyLabel.Text = UiStrings.T("拖拽文件到这里、Ctrl+V 粘贴截图/文件，或点「添加文件」", "Drag & drop files, press Ctrl+V to paste, or click Add Files");
 
         msgTitleLabel.Text = UiStrings.T("文本与剪贴板", "Text & Clipboard");
         autoCopyToggle.Text = UiStrings.T("收到自动复制", "Auto-copy");
@@ -935,6 +1013,7 @@ internal sealed class MainForm : Form
 
         leftSettingsTitle.Text = UiStrings.T("常规与音频", "General & Audio");
         uiLanguageLabel.Text = UiStrings.T("界面语言", "Language");
+        uiThemeLabel.Text = UiStrings.T("外观主题", "Theme");
         nameSettingLabel.Text = UiStrings.T("设备名称", "Name");
         saveNameBtn.Text = UiStrings.T("保存", "Save");
         passwordSettingLabel.Text = UiStrings.T("AirPlay 密码", "Password");
@@ -943,6 +1022,7 @@ internal sealed class MainForm : Form
         clearPasswordBtn.Text = UiStrings.T("清除", "Clear");
         outputSettingLabel.Text = UiStrings.T("音频输出", "Output");
         startOnLaunchToggle.Text = UiStrings.T("启动程序时自动开启接收服务", "Start receiver on launch");
+        runAtLoginToggle.Text = UiStrings.T("开机自动启动（静默驻留托盘）", "Launch at Windows sign-in (minimized)");
         notificationSettingLabel.Text = UiStrings.T("桌面通知", "Notifications");
         enableNotificationBtn.Text = UiStrings.T("启用通知", "Enable");
 
@@ -957,9 +1037,175 @@ internal sealed class MainForm : Form
         resetBtn.Text = UiStrings.T("重置设置", "Reset");
 
         PopulateLanguageCombo();
+        PopulateThemeCombo();
         sharedFileListBox.Invalidate();
         messageListBox.Invalidate();
         LayoutHeader();
+    }
+
+    private void OnModernPaletteThemeChanged(object? sender, EventArgs e)
+    {
+        SafeUi(ApplyTheme);
+    }
+
+    private void OnSystemUserPreferenceChanged(object? sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color)
+        {
+            SafeUi(() =>
+            {
+                var pref = getSettings().UiTheme;
+                if (string.Equals(pref, ModernPalette.AutoTheme, StringComparison.OrdinalIgnoreCase))
+                {
+                    ModernPalette.ApplyTheme(pref);
+                }
+            });
+        }
+    }
+
+    private void ApplyTheme()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        BackColor = ModernPalette.WindowBg;
+        ForeColor = ModernPalette.Ink;
+        if (IsHandleCreated)
+        {
+            TryApplyImmersiveDarkTitleBar();
+        }
+
+        headerBar.BackColor = ModernPalette.CardBg;
+        SetThemeRecursive(headerBar, insideCard: true);
+        SetThemeRecursive(contentHost, insideCard: false);
+        sharedFileListBox.Invalidate();
+        messageListBox.Invalidate();
+        RefreshView();
+        Invalidate(true);
+    }
+
+    private void SetThemeRecursive(System.Windows.Forms.Control control, bool insideCard)
+    {
+        if (control == filesEmptyLabel)
+        {
+            control.BackColor = ModernPalette.SecondaryBg;
+            control.ForeColor = ModernPalette.InkMuted;
+            control.Invalidate();
+            return;
+        }
+
+        if (control == msgsEmptyLabel)
+        {
+            control.BackColor = ModernPalette.CardBg;
+            control.ForeColor = ModernPalette.InkMuted;
+            control.Invalidate();
+            return;
+        }
+
+        if (control == receivedNoticeLabel)
+        {
+            control.BackColor = ModernPalette.CardBg;
+            control.ForeColor = ModernPalette.OkInk;
+            return;
+        }
+
+        if (control is RoundedCardPanel)
+        {
+            control.BackColor = ModernPalette.WindowBg;
+            control.Invalidate();
+            foreach (System.Windows.Forms.Control child in control.Controls)
+            {
+                SetThemeRecursive(child, insideCard: true);
+            }
+
+            return;
+        }
+
+        if (control == headerBar)
+        {
+            control.BackColor = ModernPalette.CardBg;
+            control.Invalidate();
+            foreach (System.Windows.Forms.Control child in control.Controls)
+            {
+                SetThemeRecursive(child, insideCard: true);
+            }
+
+            return;
+        }
+
+        if (control is ModernTextBox textBox)
+        {
+            textBox.ApplyTheme();
+            return;
+        }
+
+        if (control is ModernSelect select)
+        {
+            select.ApplyTheme();
+            return;
+        }
+
+        if (control is ListBox listBox)
+        {
+            listBox.BackColor = ModernPalette.CardBg;
+            listBox.ForeColor = ModernPalette.Ink;
+            listBox.Invalidate();
+            return;
+        }
+
+        if (control is Label label)
+        {
+            label.BackColor = insideCard ? ModernPalette.CardBg : ModernPalette.WindowBg;
+            label.ForeColor = (label == appTitle
+                || label == connectTitleLabel
+                || label == msgTitleLabel
+                || label == leftSettingsTitle
+                || label == rightSettingsTitle
+                || label == trackLabel)
+                ? ModernPalette.Ink
+                : (label == artistLabel ? ModernPalette.InkSecondary : ModernPalette.InkMuted);
+            return;
+        }
+
+        if (control is Panel or TableLayoutPanel or FlowLayoutPanel)
+        {
+            control.BackColor = insideCard ? ModernPalette.CardBg : ModernPalette.WindowBg;
+            control.Invalidate();
+            foreach (System.Windows.Forms.Control child in control.Controls)
+            {
+                SetThemeRecursive(child, insideCard);
+            }
+
+            return;
+        }
+
+        control.BackColor = ModernPalette.CardBg;
+        control.Invalidate();
+    }
+
+    private void PopulateThemeCombo()
+    {
+        populatingControls = true;
+        try
+        {
+            var currentPref = getSettings().UiTheme;
+            uiThemeSelect.Combo.Items.Clear();
+            uiThemeSelect.Combo.Items.Add(new ThemeOption(ModernPalette.AutoTheme, UiStrings.T("跟随系统 (自动)", "System Default (Auto)")));
+            uiThemeSelect.Combo.Items.Add(new ThemeOption(ModernPalette.LightTheme, UiStrings.T("浅色", "Light")));
+            uiThemeSelect.Combo.Items.Add(new ThemeOption(ModernPalette.DarkTheme, UiStrings.T("深色", "Dark")));
+            uiThemeSelect.Combo.SelectedIndex = currentPref switch
+            {
+                ModernPalette.LightTheme => 1,
+                ModernPalette.DarkTheme => 2,
+                _ => 0
+            };
+        }
+        finally
+        {
+            populatingControls = false;
+        }
     }
 
     private void PopulateLanguageCombo()
@@ -999,6 +1245,16 @@ internal sealed class MainForm : Form
         }
 
         await setUiLanguageAsync(opt.Code).ConfigureAwait(true);
+    }
+
+    private async Task OnThemeComboChangedAsync()
+    {
+        if (populatingControls || uiThemeSelect.Combo.SelectedItem is not ThemeOption opt)
+        {
+            return;
+        }
+
+        await setUiThemeAsync(opt.Code).ConfigureAwait(true);
     }
 
     private void SwitchTab(MainTab tab)
@@ -1233,6 +1489,7 @@ internal sealed class MainForm : Form
 
             clearPasswordBtn.Enabled = !string.IsNullOrWhiteSpace(settings.AirPlayPassword);
             startOnLaunchToggle.Checked = settings.StartReceiverOnLaunch;
+            runAtLoginToggle.Checked = isRunAtLoginEnabled();
             receiveFolderBox.Text = settings.ReceiveFolder;
             persistentUploadToggle.Checked = settings.FileUploadEnabled;
             statusPageToggle.Checked = settings.StatusPageEnabled;
@@ -1243,6 +1500,13 @@ internal sealed class MainForm : Form
             {
                 UiStrings.Chinese => 1,
                 UiStrings.English => 2,
+                _ => 0
+            };
+
+            uiThemeSelect.Combo.SelectedIndex = settings.UiTheme switch
+            {
+                ModernPalette.LightTheme => 1,
+                ModernPalette.DarkTheme => 2,
                 _ => 0
             };
 
@@ -1574,6 +1838,110 @@ internal sealed class MainForm : Form
         }
 
         await SendTextMessageAsync(text).ConfigureAwait(true);
+    }
+
+    private async Task PasteFromClipboardAsync(bool allowTextFallback, bool showEmptyHint)
+    {
+        List<string>? droppedFiles = null;
+        string? screenshotPath = null;
+        bool hasText = false;
+        try
+        {
+            if (Clipboard.ContainsFileDropList())
+            {
+                var dropList = Clipboard.GetFileDropList();
+                var files = new List<string>(dropList.Count);
+                foreach (string? item in dropList)
+                {
+                    if (!string.IsNullOrWhiteSpace(item) && File.Exists(item))
+                    {
+                        files.Add(item);
+                    }
+                }
+
+                if (files.Count > 0)
+                {
+                    droppedFiles = files;
+                }
+            }
+            else if (Clipboard.ContainsImage())
+            {
+                using var image = Clipboard.GetImage();
+                if (image is not null)
+                {
+                    var dir = EnsureClipboardStagingDir();
+                    var candidate = Path.Combine(dir, $"screenshot-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
+                    image.Save(candidate, System.Drawing.Imaging.ImageFormat.Png);
+                    screenshotPath = candidate;
+                }
+            }
+            else if (allowTextFallback && Clipboard.ContainsText())
+            {
+                hasText = true;
+            }
+        }
+        catch (Exception ex) when (ex is ExternalException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(ex.Message, "WinAirReceiver", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (droppedFiles is not null)
+        {
+            await AddFilePathsAsync(droppedFiles).ConfigureAwait(true);
+            return;
+        }
+
+        if (screenshotPath is not null)
+        {
+            await AddFilePathsAsync([screenshotPath]).ConfigureAwait(true);
+            return;
+        }
+
+        if (hasText)
+        {
+            await SendClipboardTextAsync().ConfigureAwait(true);
+            return;
+        }
+
+        if (showEmptyHint)
+        {
+            MessageBox.Show(
+                UiStrings.T("剪贴板中没有图片或文件（可先截图或复制文件后再粘贴）。", "Clipboard does not contain an image or files."),
+                "WinAirReceiver",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+    }
+
+    private string EnsureClipboardStagingDir()
+    {
+        if (string.IsNullOrEmpty(clipboardStagingDir))
+        {
+            clipboardStagingDir = Path.Combine(Path.GetTempPath(), "WinAirReceiver-Clipboard", Guid.NewGuid().ToString("N"));
+        }
+
+        Directory.CreateDirectory(clipboardStagingDir);
+        return clipboardStagingDir;
+    }
+
+    private void TryDeleteClipboardStagingDir()
+    {
+        if (string.IsNullOrEmpty(clipboardStagingDir))
+        {
+            return;
+        }
+
+        try
+        {
+            if (Directory.Exists(clipboardStagingDir))
+            {
+                Directory.Delete(clipboardStagingDir, recursive: true);
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private async Task SendTextMessageAsync(string rawText)
@@ -1943,6 +2311,18 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void TryApplyImmersiveDarkTitleBar()
+    {
+        try
+        {
+            var dark = ModernPalette.IsDark ? 1 : 0;
+            _ = DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
@@ -2052,7 +2432,7 @@ internal sealed class MainForm : Form
 
     private void AddSettingRow(TableLayoutPanel table, int row, Label label, System.Windows.Forms.Control control)
     {
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, S(42)));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, S(40)));
         table.Controls.Add(label, 0, row);
         table.Controls.Add(control, 1, row);
     }
@@ -2105,6 +2485,11 @@ internal sealed class MainForm : Form
     private sealed record FileItemRow(string Name, string Size);
 
     private sealed record LanguageOption(string Code, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record ThemeOption(string Code, string Label)
     {
         public override string ToString() => Label;
     }

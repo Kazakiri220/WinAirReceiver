@@ -34,6 +34,8 @@ internal sealed record WindowsReceiverSettings
 
     public string UiLanguage { get; init; } = "auto";
 
+    public string UiTheme { get; init; } = "auto";
+
     public bool LocalWebServiceEnabled { get; init; }
 
     public bool FileUploadEnabled { get; init; }

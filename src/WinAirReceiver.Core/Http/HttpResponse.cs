@@ -20,6 +20,8 @@ public sealed record HttpResponse(
 
     public long ContentLength => StreamingBody?.Length ?? Body.LongLength;
 
+    internal bool IsChunkedStreaming => StreamingBody is not null && StreamingBody.Length is null;
+
     public static HttpResponse Text(
         int statusCode,
         string reasonPhrase,
@@ -100,6 +102,24 @@ public sealed record HttpResponse(
         return new HttpResponse(statusCode, reasonPhrase, responseHeaders, [])
         {
             StreamingBody = new FileSliceResponseBody(lease, start, length),
+            SuppressBody = suppressBody
+        };
+    }
+
+    internal static HttpResponse ChunkedStream(
+        int statusCode,
+        string reasonPhrase,
+        IReadOnlyDictionary<string, string>? headers,
+        IHttpResponseBody body,
+        bool suppressBody = false)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        var responseHeaders = headers is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
+        return new HttpResponse(statusCode, reasonPhrase, responseHeaders, [])
+        {
+            StreamingBody = body,
             SuppressBody = suppressBody
         };
     }

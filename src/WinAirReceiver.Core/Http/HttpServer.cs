@@ -276,6 +276,7 @@ public sealed class HttpServer
                 FileExchangeRouteKind.Page => HandleExchangePageRequest(request, exchangeRoute, DateTimeOffset.UtcNow),
                 FileExchangeRouteKind.State => HandleExchangeStateRequest(exchangeRoute, DateTimeOffset.UtcNow),
                 FileExchangeRouteKind.Messages => await HandleExchangeMessageRequestAsync(request, stream, exchangeRoute, remoteIp, cancellationToken).ConfigureAwait(false),
+                FileExchangeRouteKind.Bundle => await HandleExchangeBundleRequestAsync(request, exchangeRoute, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false),
                 FileExchangeRouteKind.File => await HandleExchangeFileRequestAsync(request, exchangeRoute, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false),
                 FileExchangeRouteKind.Upload => await HandleExchangeUploadRequestAsync(request, stream, exchangeRoute, remoteIp, cancellationToken).ConfigureAwait(false),
                 _ => ExchangeNotFoundResponse()
@@ -649,6 +650,100 @@ public sealed class HttpServer
             cancellationToken,
             ExchangeHeaders(),
             route.Token).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponse> HandleExchangeBundleRequestAsync(
+        HttpRequest request,
+        FileExchangeRoute route,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        FileExchangeSnapshot? snapshot;
+        try
+        {
+            snapshot = fileExchangeProvider!.TryGetSnapshot(route.Token!, now);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.Log("warning", LogStages.FileExchange, "file_exchange_snapshot_failed", new Dictionary<string, object?>
+            {
+                ["exceptionType"] = ex.GetType().FullName
+            });
+            return HttpResponse.Text(503, "Service Unavailable", "The file exchange is temporarily unavailable.", ExchangeHeaders());
+        }
+
+        if (snapshot is null || snapshot.Files.Count == 0)
+        {
+            return ExchangeNotFoundResponse();
+        }
+
+        var firstFile = snapshot.Files[0];
+        FileExchangeOpenResult openResult;
+        try
+        {
+            openResult = await fileExchangeProvider.OpenReadAsync(
+                route.Token!,
+                firstFile.FileId,
+                now,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.Log("warning", LogStages.FileExchange, "file_download_open_failed", new Dictionary<string, object?>
+            {
+                ["exceptionType"] = ex.GetType().FullName
+            });
+            return HttpResponse.Text(503, "Service Unavailable", "The file bundle is temporarily unavailable.", ExchangeHeaders());
+        }
+
+        if (openResult.Status != FileExchangeOpenStatus.Success)
+        {
+            return openResult.Status switch
+            {
+                FileExchangeOpenStatus.NotFound or FileExchangeOpenStatus.Expired =>
+                    ExchangeNotFoundResponse(),
+                FileExchangeOpenStatus.Changed =>
+                    HttpResponse.Text(410, "Gone", "The shared file changed. Start the exchange again.", ExchangeHeaders()),
+                FileExchangeOpenStatus.TooManyDownloads =>
+                    HttpResponse.Text(429, "Too Many Requests", "Too many downloads are active. Try again shortly.",
+                        new Dictionary<string, string>(ExchangeHeaders(), StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["Retry-After"] = "2"
+                        }),
+                _ => HttpResponse.Text(503, "Service Unavailable", "The file bundle is temporarily unavailable.", ExchangeHeaders())
+            };
+        }
+
+        var firstLease = openResult.Lease;
+        if (firstLease is null)
+        {
+            return HttpResponse.Text(503, "Service Unavailable", "The file bundle is temporarily unavailable.", ExchangeHeaders());
+        }
+
+        if (firstLease.Length != firstFile.Length || firstLease.LastWriteTimeUtc != firstFile.LastWriteTimeUtc)
+        {
+            await DisposeLeaseQuietlyAsync(firstLease).ConfigureAwait(false);
+            return HttpResponse.Text(410, "Gone", "The shared file changed. Start the exchange again.", ExchangeHeaders());
+        }
+
+        var headers = ExchangeHeaders();
+        headers["Content-Type"] = "application/zip";
+        headers["Content-Disposition"] = ContentDispositionFormatter.Format("WinAirReceiver-files.zip");
+        try
+        {
+            var body = new ZipBundleResponseBody(fileExchangeProvider, route.Token!, snapshot.Files, firstLease);
+            return HttpResponse.ChunkedStream(
+                200,
+                "OK",
+                headers,
+                body,
+                suppressBody: string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            await DisposeLeaseQuietlyAsync(firstLease).ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task<HttpResponse> HandleExchangeFileRequestAsync(
@@ -1274,12 +1369,19 @@ public sealed class HttpServer
 
     internal static async Task WriteResponseAsync(Stream stream, HttpResponse response, CancellationToken cancellationToken)
     {
-        var headers = new Dictionary<string, string>(response.Headers, StringComparer.OrdinalIgnoreCase)
+        var headers = new Dictionary<string, string>(response.Headers, StringComparer.OrdinalIgnoreCase);
+        if (response.IsChunkedStreaming)
         {
-            ["Content-Length"] = response.ContentLength.ToString(CultureInfo.InvariantCulture),
-            ["Connection"] = "close",
-            ["Server"] = "WinAirReceiver"
-        };
+            headers.Remove("Content-Length");
+            headers["Transfer-Encoding"] = "chunked";
+        }
+        else
+        {
+            headers["Content-Length"] = response.ContentLength.ToString(CultureInfo.InvariantCulture);
+        }
+
+        headers["Connection"] = "close";
+        headers["Server"] = "WinAirReceiver";
         ValidateHeader(response.ReasonPhrase, isName: false);
         foreach (var header in headers)
         {
@@ -1300,7 +1402,13 @@ public sealed class HttpServer
         headerText.Append("\r\n");
         var headerBytes = Encoding.ASCII.GetBytes(headerText.ToString());
         await stream.WriteAsync(headerBytes, cancellationToken).ConfigureAwait(false);
-        if (!response.SuppressBody && response.StreamingBody is not null)
+        if (!response.SuppressBody && response.IsChunkedStreaming && response.StreamingBody is not null)
+        {
+            await using var chunkedStream = new ChunkedEncodingWriteStream(stream);
+            await response.StreamingBody.WriteToAsync(chunkedStream, cancellationToken).ConfigureAwait(false);
+            await chunkedStream.FinishAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else if (!response.SuppressBody && response.StreamingBody is not null)
         {
             await response.StreamingBody.WriteToAsync(stream, cancellationToken).ConfigureAwait(false);
         }
@@ -1310,6 +1418,138 @@ public sealed class HttpServer
         }
 
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed class ChunkedEncodingWriteStream(Stream inner) : Stream
+    {
+        private static readonly byte[] Crlf = [(byte)'\r', (byte)'\n'];
+        private static readonly byte[] FinalChunk = "0\r\n\r\n"u8.ToArray();
+
+        private readonly byte[] buffer = new byte[64 * 1024];
+        private int buffered;
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override async Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (buffered > 0)
+            {
+                var count = buffered;
+                buffered = 0;
+                await WriteChunkAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            }
+
+            await inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public override void Write(byte[] source, int offset, int count)
+        {
+            ValidateBufferArguments(source, offset, count);
+            Write(source.AsSpan(offset, count));
+        }
+
+        public override void Write(ReadOnlySpan<byte> data)
+        {
+            while (!data.IsEmpty)
+            {
+                var space = buffer.Length - buffered;
+                if (space == 0)
+                {
+                    WriteChunkSync(buffer.AsSpan(0, buffered));
+                    buffered = 0;
+                    space = buffer.Length;
+                }
+
+                var toCopy = Math.Min(space, data.Length);
+                data[..toCopy].CopyTo(buffer.AsSpan(buffered));
+                buffered += toCopy;
+                data = data[toCopy..];
+            }
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        {
+            return data.IsEmpty ? ValueTask.CompletedTask : WriteAsyncCore(data, cancellationToken);
+        }
+
+        public override Task WriteAsync(byte[] source, int offset, int count, CancellationToken cancellationToken)
+        {
+            ValidateBufferArguments(source, offset, count);
+            return WriteAsync(source.AsMemory(offset, count), cancellationToken).AsTask();
+        }
+
+        public async ValueTask FinishAsync(CancellationToken cancellationToken)
+        {
+            if (buffered > 0)
+            {
+                var count = buffered;
+                buffered = 0;
+                await WriteChunkAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            }
+
+            await inner.WriteAsync(FinalChunk, cancellationToken).ConfigureAwait(false);
+            await inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        private void WriteChunkSync(ReadOnlySpan<byte> payload)
+        {
+            if (payload.IsEmpty)
+            {
+                return;
+            }
+
+            var header = Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{payload.Length:X}\r\n"));
+            inner.Write(header);
+            inner.Write(payload);
+            inner.Write(Crlf);
+        }
+
+        private async ValueTask WriteAsyncCore(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+        {
+            if (buffered > 0)
+            {
+                var count = buffered;
+                buffered = 0;
+                await WriteChunkAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            }
+
+            await WriteChunkAsync(data, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async ValueTask WriteChunkAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+        {
+            if (payload.IsEmpty)
+            {
+                return;
+            }
+
+            var header = Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{payload.Length:X}\r\n"));
+            await inner.WriteAsync(header, cancellationToken).ConfigureAwait(false);
+            await inner.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+            await inner.WriteAsync(Crlf, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static async Task ShutdownSendQuietlyAsync(TcpClient client, Stream stream, CancellationToken cancellationToken)

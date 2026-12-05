@@ -4,49 +4,204 @@ using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using Microsoft.Win32;
 
 namespace WinAirReceiver.Windows;
 
 internal static class ModernPalette
 {
-    public static readonly Color WindowBg = Color.FromArgb(241, 245, 249);
-    public static readonly Color CardBg = Color.White;
-    public static readonly Color CardBorder = Color.FromArgb(226, 232, 240);
-    public static readonly Color CardShadow = Color.FromArgb(14, 15, 23, 42);
+    public const string AutoTheme = "auto";
+    public const string LightTheme = "light";
+    public const string DarkTheme = "dark";
+    private static string currentPreference = AutoTheme;
 
-    public static readonly Color InputBg = Color.White;
-    public static readonly Color InputReadOnlyBg = Color.FromArgb(248, 250, 252);
-    public static readonly Color InputBorder = Color.FromArgb(203, 213, 225);
-    public static readonly Color InputFocusBorder = Color.FromArgb(13, 148, 136);
+    static ModernPalette()
+    {
+        ApplyColors(IsSystemDarkMode());
+    }
 
-    public static readonly Color Accent = Color.FromArgb(13, 148, 136);
-    public static readonly Color AccentHover = Color.FromArgb(15, 118, 110);
-    public static readonly Color AccentPressed = Color.FromArgb(17, 94, 89);
-    public static readonly Color AccentSoft = Color.FromArgb(240, 253, 250);
-    public static readonly Color AccentSoftBorder = Color.FromArgb(153, 246, 228);
-    public static readonly Color AccentInk = Color.FromArgb(15, 118, 110);
+    public static event EventHandler? ThemeChanged;
 
-    public static readonly Color SecondaryBg = Color.FromArgb(248, 250, 252);
-    public static readonly Color SecondaryHover = Color.FromArgb(226, 232, 240);
-    public static readonly Color SecondaryPressed = Color.FromArgb(203, 213, 225);
-    public static readonly Color SecondaryBorder = Color.FromArgb(203, 213, 225);
+    public static bool IsDark { get; private set; }
 
-    public static readonly Color Ink = Color.FromArgb(15, 23, 42);
-    public static readonly Color InkSecondary = Color.FromArgb(51, 65, 85);
-    public static readonly Color InkMuted = Color.FromArgb(100, 116, 139);
-    public static readonly Color InkDisabled = Color.FromArgb(148, 163, 184);
+    public static Color WindowBg { get; private set; }
+    public static Color CardBg { get; private set; }
+    public static Color CardBorder { get; private set; }
+    public static Color CardShadow { get; private set; }
 
-    public static readonly Color OkSoft = Color.FromArgb(220, 252, 231);
-    public static readonly Color OkDot = Color.FromArgb(22, 163, 74);
-    public static readonly Color OkInk = Color.FromArgb(21, 128, 61);
+    public static Color InputBg { get; private set; }
+    public static Color InputReadOnlyBg { get; private set; }
+    public static Color InputBorder { get; private set; }
+    public static Color InputFocusBorder { get; private set; }
 
-    public static readonly Color DangerSoft = Color.FromArgb(254, 226, 226);
-    public static readonly Color DangerHover = Color.FromArgb(254, 202, 202);
-    public static readonly Color DangerBorder = Color.FromArgb(252, 165, 165);
-    public static readonly Color DangerInk = Color.FromArgb(185, 28, 28);
+    public static Color Accent { get; private set; }
+    public static Color AccentHover { get; private set; }
+    public static Color AccentPressed { get; private set; }
+    public static Color AccentSoft { get; private set; }
+    public static Color AccentSoftBorder { get; private set; }
+    public static Color AccentInk { get; private set; }
 
-    public static readonly Color NeutralPill = Color.FromArgb(241, 245, 249);
-    public static readonly Color NeutralDot = Color.FromArgb(148, 163, 184);
+    public static Color SecondaryBg { get; private set; }
+    public static Color SecondaryHover { get; private set; }
+    public static Color SecondaryPressed { get; private set; }
+    public static Color SecondaryBorder { get; private set; }
+
+    public static Color Ink { get; private set; }
+    public static Color InkSecondary { get; private set; }
+    public static Color InkMuted { get; private set; }
+    public static Color InkDisabled { get; private set; }
+
+    public static Color OkSoft { get; private set; }
+    public static Color OkDot { get; private set; }
+    public static Color OkInk { get; private set; }
+
+    public static Color DangerSoft { get; private set; }
+    public static Color DangerHover { get; private set; }
+    public static Color DangerBorder { get; private set; }
+    public static Color DangerInk { get; private set; }
+
+    public static Color NeutralPill { get; private set; }
+    public static Color NeutralDot { get; private set; }
+
+    public static string NormalizePreference(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return AutoTheme;
+        }
+
+        var trimmed = value.Trim();
+        if (string.Equals(trimmed, LightTheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return LightTheme;
+        }
+
+        if (string.Equals(trimmed, DarkTheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return DarkTheme;
+        }
+
+        return AutoTheme;
+    }
+
+    public static void ApplyTheme(string? preference)
+    {
+        var normalized = NormalizePreference(preference);
+        var nextDark = normalized switch
+        {
+            DarkTheme => true,
+            LightTheme => false,
+            _ => IsSystemDarkMode()
+        };
+
+        var changed = !string.Equals(currentPreference, normalized, StringComparison.Ordinal) || nextDark != IsDark;
+        currentPreference = normalized;
+        ApplyColors(nextDark);
+        if (changed)
+        {
+            ThemeChanged?.Invoke(null, EventArgs.Empty);
+        }
+    }
+
+    private static bool IsSystemDarkMode()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", writable: false);
+            return key?.GetValue("AppsUseLightTheme") is int value && value == 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static void ApplyColors(bool dark)
+    {
+        IsDark = dark;
+        if (dark)
+        {
+            WindowBg = Color.FromArgb(15, 20, 26);
+            CardBg = Color.FromArgb(24, 31, 40);
+            CardBorder = Color.FromArgb(45, 55, 72);
+            CardShadow = Color.FromArgb(60, 0, 0, 0);
+
+            InputBg = Color.FromArgb(18, 24, 32);
+            InputReadOnlyBg = Color.FromArgb(20, 27, 36);
+            InputBorder = Color.FromArgb(56, 68, 84);
+            InputFocusBorder = Color.FromArgb(20, 184, 166);
+
+            Accent = Color.FromArgb(13, 148, 136);
+            AccentHover = Color.FromArgb(20, 184, 166);
+            AccentPressed = Color.FromArgb(15, 118, 110);
+            AccentSoft = Color.FromArgb(19, 46, 46);
+            AccentSoftBorder = Color.FromArgb(17, 94, 89);
+            AccentInk = Color.FromArgb(94, 234, 212);
+
+            SecondaryBg = Color.FromArgb(30, 39, 50);
+            SecondaryHover = Color.FromArgb(42, 53, 68);
+            SecondaryPressed = Color.FromArgb(51, 65, 85);
+            SecondaryBorder = Color.FromArgb(56, 68, 84);
+
+            Ink = Color.FromArgb(241, 245, 249);
+            InkSecondary = Color.FromArgb(203, 213, 225);
+            InkMuted = Color.FromArgb(148, 163, 184);
+            InkDisabled = Color.FromArgb(100, 116, 139);
+
+            OkSoft = Color.FromArgb(20, 48, 34);
+            OkDot = Color.FromArgb(34, 197, 94);
+            OkInk = Color.FromArgb(74, 222, 128);
+
+            DangerSoft = Color.FromArgb(59, 24, 28);
+            DangerHover = Color.FromArgb(76, 29, 36);
+            DangerBorder = Color.FromArgb(153, 27, 27);
+            DangerInk = Color.FromArgb(248, 113, 113);
+
+            NeutralPill = Color.FromArgb(30, 41, 59);
+            NeutralDot = Color.FromArgb(148, 163, 184);
+        }
+        else
+        {
+            WindowBg = Color.FromArgb(241, 245, 249);
+            CardBg = Color.White;
+            CardBorder = Color.FromArgb(226, 232, 240);
+            CardShadow = Color.FromArgb(14, 15, 23, 42);
+
+            InputBg = Color.White;
+            InputReadOnlyBg = Color.FromArgb(248, 250, 252);
+            InputBorder = Color.FromArgb(203, 213, 225);
+            InputFocusBorder = Color.FromArgb(13, 148, 136);
+
+            Accent = Color.FromArgb(13, 148, 136);
+            AccentHover = Color.FromArgb(15, 118, 110);
+            AccentPressed = Color.FromArgb(17, 94, 89);
+            AccentSoft = Color.FromArgb(240, 253, 250);
+            AccentSoftBorder = Color.FromArgb(153, 246, 228);
+            AccentInk = Color.FromArgb(15, 118, 110);
+
+            SecondaryBg = Color.FromArgb(248, 250, 252);
+            SecondaryHover = Color.FromArgb(226, 232, 240);
+            SecondaryPressed = Color.FromArgb(203, 213, 225);
+            SecondaryBorder = Color.FromArgb(203, 213, 225);
+
+            Ink = Color.FromArgb(15, 23, 42);
+            InkSecondary = Color.FromArgb(51, 65, 85);
+            InkMuted = Color.FromArgb(100, 116, 139);
+            InkDisabled = Color.FromArgb(148, 163, 184);
+
+            OkSoft = Color.FromArgb(220, 252, 231);
+            OkDot = Color.FromArgb(22, 163, 74);
+            OkInk = Color.FromArgb(21, 128, 61);
+
+            DangerSoft = Color.FromArgb(254, 226, 226);
+            DangerHover = Color.FromArgb(254, 202, 202);
+            DangerBorder = Color.FromArgb(252, 165, 165);
+            DangerInk = Color.FromArgb(185, 28, 28);
+
+            NeutralPill = Color.FromArgb(241, 245, 249);
+            NeutralDot = Color.FromArgb(148, 163, 184);
+        }
+    }
 }
 
 internal static class ModernGraphics
@@ -468,7 +623,7 @@ internal sealed class SegmentedTabBar : System.Windows.Forms.Control
             else if (i == hoverIndex)
             {
                 using var pill = ModernGraphics.CreateRoundedPath(r, pillRadius);
-                using var fill = new SolidBrush(Color.FromArgb(140, 255, 255, 255));
+                using var fill = new SolidBrush(ModernPalette.IsDark ? Color.FromArgb(35, 255, 255, 255) : Color.FromArgb(140, 255, 255, 255));
                 e.Graphics.FillPath(fill, pill);
             }
 
@@ -700,6 +855,14 @@ internal sealed class ModernTextBox : Panel
     internal bool IsInputFocused => inner.Focused;
 
     internal void Clear() => inner.Clear();
+
+    internal void ApplyTheme()
+    {
+        BackColor = ModernPalette.CardBg;
+        inner.BackColor = inner.ReadOnly ? ModernPalette.InputReadOnlyBg : ModernPalette.InputBg;
+        inner.ForeColor = ModernPalette.Ink;
+        Invalidate();
+    }
 
     protected override void OnFontChanged(EventArgs e)
     {
@@ -937,6 +1100,14 @@ internal sealed class ModernSelect : Panel
     }
 
     internal ComboBox Combo { get; }
+
+    internal void ApplyTheme()
+    {
+        BackColor = ModernPalette.CardBg;
+        Combo.BackColor = ModernPalette.InputBg;
+        Combo.ForeColor = ModernPalette.Ink;
+        Invalidate();
+    }
 
     protected override void OnFontChanged(EventArgs e)
     {
