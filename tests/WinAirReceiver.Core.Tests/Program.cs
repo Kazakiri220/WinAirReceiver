@@ -209,6 +209,7 @@ var tests = new (string Name, Func<Task<bool>> Run)[]
     ("audio WAV stream recorder header and PCM", () => Task.FromResult(AudioControlAndRecordingSmokeTests.WavStreamRecorderWritesValidRiffWaveHeaderAndLosslessPcm()))
 };
 
+var isGitHubActions = string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase);
 var failed = 0;
 foreach (var test in tests)
 {
@@ -222,12 +223,20 @@ foreach (var test in tests)
         {
             failed++;
             Console.Error.WriteLine($"FAIL {test.Name}");
+            if (isGitHubActions)
+            {
+                Console.WriteLine($"::error title=Core Test Failed::{test.Name} returned false.");
+            }
         }
     }
     catch (Exception ex)
     {
         failed++;
         Console.Error.WriteLine($"FAIL {test.Name}: {ex.GetType().Name}: {ex.Message}");
+        if (isGitHubActions)
+        {
+            Console.WriteLine($"::error title=Core Test Failed::{test.Name}: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 }
 

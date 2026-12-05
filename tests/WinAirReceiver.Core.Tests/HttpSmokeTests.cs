@@ -430,19 +430,19 @@ public static class HttpSmokeTests
 
         try
         {
-            await WaitForPortAsync(port, cancellation.Token).ConfigureAwait(false);
-
-            using var firstClient = new TcpClient();
-            await firstClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
+            using var firstClient = await ConnectWhenReadyAsync(port, cancellation.Token).ConfigureAwait(false);
 
             using var overflowClient = new TcpClient();
             await overflowClient.ConnectAsync(IPAddress.Loopback, port, cancellation.Token).ConfigureAwait(false);
             var overflowClosed = await IsClosedByServerAsync(overflowClient, cancellation.Token).ConfigureAwait(false);
+            var logged = await WaitForLogEventAsync(
+                logger,
+                static e => e.Event == "http_connection_cap_exceeded"
+                    && Equals(e.Details.GetValueOrDefault("maxConcurrentClients"), 1),
+                cancellation.Token).ConfigureAwait(false);
 
             cancellation.Cancel();
-            return overflowClosed
-                && logger.Events.Any(static e => e.Event == "http_connection_cap_exceeded"
-                    && Equals(e.Details.GetValueOrDefault("maxConcurrentClients"), 1));
+            return overflowClosed && logged;
         }
         finally
         {
@@ -492,6 +492,49 @@ public static class HttpSmokeTests
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
+    }
+
+    private static async Task<TcpClient> ConnectWhenReadyAsync(int port, CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            var client = new TcpClient();
+            try
+            {
+                await client.ConnectAsync(IPAddress.Loopback, port, cancellationToken).ConfigureAwait(false);
+                return client;
+            }
+            catch (SocketException)
+            {
+                client.Dispose();
+                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }
+
+        throw new TimeoutException("HTTP test server did not start listening.");
+    }
+
+    private static async Task<bool> WaitForLogEventAsync(
+        TestStructuredLogger logger,
+        Func<WinAirReceiver.Diagnostics.StructuredLogEvent, bool> predicate,
+        CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (logger.Events.Any(predicate))
+            {
+                return true;
+            }
+
+            await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
     }
 
     private static async Task WaitForPortAsync(int port, CancellationToken cancellationToken)
