@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Drawing.Drawing2D;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using WinAirReceiver.Audio;
 using WinAirReceiver.Control;
 using WinAirReceiver.Http;
+using WinAirReceiver.Network;
 using WinAirReceiver.Playback;
 using WinAirReceiver.Sender;
 using WinAirReceiver.Windows.FileExchange;
@@ -149,6 +151,7 @@ internal sealed class MainForm : Form
     private readonly ModernButton changeFolderBtn;
     private readonly ModernButton openSettingsFolderBtn;
     private readonly ModernToggle persistentUploadToggle;
+    private readonly ModernButton copyUploadUrlBtn;
     private readonly ModernToggle statusPageToggle;
     private readonly ModernButton castBtn;
     private readonly ModernButton mqttBtn;
@@ -563,6 +566,10 @@ internal sealed class MainForm : Form
                 await setPersistentUploadAsync(persistentUploadToggle.Checked).ConfigureAwait(true);
             }
         };
+        copyUploadUrlBtn = CreateButton(ModernButtonKind.Secondary, string.Empty, async () => await CopyShortcutUploadUrlAsync().ConfigureAwait(true));
+        copyUploadUrlBtn.Height = S(28);
+        copyUploadUrlBtn.Anchor = AnchorStyles.Right;
+        copyUploadUrlBtn.Margin = SP(6, 0, 0, 0);
         statusPageToggle = new ModernToggle { AutoSize = true, Font = uiFont, Margin = SP(0, 4, 0, 4) };
         statusPageToggle.CheckedChanged += async (_, _) =>
         {
@@ -1021,9 +1028,15 @@ internal sealed class MainForm : Form
         var toolsFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, BackColor = ModernPalette.CardBg };
         toolsFlow.Controls.AddRange([castBtn, mqttBtn, raopKeyBtn, dataFolderBtn, resetBtn]);
 
+        var uploadRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = ModernPalette.CardBg };
+        uploadRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        uploadRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        uploadRow.Controls.Add(persistentUploadToggle, 0, 0);
+        uploadRow.Controls.Add(copyUploadUrlBtn, 1, 0);
+
         right.Controls.Add(rightSettingsTitle, 0, 0);
         right.Controls.Add(folderBar, 0, 1);
-        right.Controls.Add(persistentUploadToggle, 0, 2);
+        right.Controls.Add(uploadRow, 0, 2);
         right.Controls.Add(statusPageToggle, 0, 3);
         right.Controls.Add(new Panel { BackColor = ModernPalette.CardBg }, 0, 4);
         right.Controls.Add(toolsFlow, 0, 5);
@@ -1104,6 +1117,12 @@ internal sealed class MainForm : Form
         changeFolderBtn.Text = UiStrings.T("更改...", "Change...");
         openSettingsFolderBtn.Text = UiStrings.T("打开", "Open");
         persistentUploadToggle.Text = UiStrings.T("启用快捷指令常驻上传 (/upload)", "Enable persistent Shortcut upload (/upload)");
+        copyUploadUrlBtn.Text = UiStrings.T("复制地址", "Copy URL");
+        headerToolTip.SetToolTip(
+            copyUploadUrlBtn,
+            UiStrings.T(
+                "复制快捷指令上传地址（http://<IP>:<端口>/upload?filename=）",
+                "Copy iOS Shortcut upload URL (http://<IP>:<Port>/upload?filename=)"));
         statusPageToggle.Text = UiStrings.T("启用局域网播放状态网页", "Enable local web status page");
         mqttBtn.Text = UiStrings.T("MQTT...", "MQTT...");
         raopKeyBtn.Text = UiStrings.T("RAOP 密钥...", "RAOP Key...");
@@ -2328,6 +2347,43 @@ internal sealed class MainForm : Form
         }
         catch (Exception)
         {
+        }
+    }
+
+    private async Task CopyShortcutUploadUrlAsync()
+    {
+        var settings = getSettings();
+        var address = receiverHost.LocalAddress;
+        if (address is null)
+        {
+            try
+            {
+                address = NetworkInterfaceSelector.SelectCandidate(settings.InterfaceAddress).Address;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        var host = address is null
+            ? "<PC-IP>"
+            : (address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address.ToString());
+        var url = $"http://{host}:{settings.HttpPort}/upload?filename=";
+        try
+        {
+            Clipboard.SetText(url);
+            copyUploadUrlBtn.Text = UiStrings.T("已复制 ✓", "Copied ✓");
+            copyUploadUrlBtn.UpdateAutoSizeWidth();
+            await Task.Delay(1500).ConfigureAwait(true);
+            if (!IsDisposed && !Disposing)
+            {
+                copyUploadUrlBtn.Text = UiStrings.T("复制地址", "Copy URL");
+                copyUploadUrlBtn.UpdateAutoSizeWidth();
+            }
+        }
+        catch (Exception ex) when (ex is ExternalException or InvalidOperationException)
+        {
+            MessageBox.Show(ex.Message, "WinAirReceiver", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
