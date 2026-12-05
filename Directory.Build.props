@@ -5,9 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest</AnalysisLevel>
-    <Version Condition="'$(Version)' == ''">0.4.0</Version>
+    <Version Condition="'$(Version)' == ''">0.4.1</Version>
     <_VersionCore>$([System.Text.RegularExpressions.Regex]::Match('$(Version)', '^[0-9]+(\.[0-9]+){1,3}').Value)</_VersionCore>
-    <_VersionCore Condition="'$(_VersionCore)' == ''">0.4.0</_VersionCore>
+    <_VersionCore Condition="'$(_VersionCore)' == ''">0.4.1</_VersionCore>
     <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$([System.Version]::Parse('$(_VersionCore)').Major).$([System.Version]::Parse('$(_VersionCore)').Minor).0.0</AssemblyVersion>
     <FileVersion Condition="'$(FileVersion)' == ''">$(_VersionCore)</FileVersion>
     <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>

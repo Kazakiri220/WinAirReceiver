@@ -93,7 +93,7 @@ WinAirReceiver 是一款轻量级的 Windows 局域网 **AirPlay 音频接收器
 ```powershell
 dotnet restore .\WinAirReceiver.sln
 dotnet run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj
-scripts\package-release.cmd -Version 0.4.0
+scripts\package-release.cmd -Version 0.4.1
 ```
 
 如果系统未全局安装 .NET 10 SDK，仓库内也支持使用本地工具链 `.\.dotnet\dotnet.exe`。

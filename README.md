@@ -92,7 +92,7 @@ Requires the **.NET 10 SDK**:
 ```powershell
 dotnet restore .\WinAirReceiver.sln
 dotnet run --project .\src\WinAirReceiver.Windows\WinAirReceiver.Windows.csproj
-scripts\package-release.cmd -Version 0.4.0
+scripts\package-release.cmd -Version 0.4.1
 ```
 
 ---
