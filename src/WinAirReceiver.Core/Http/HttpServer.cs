@@ -199,7 +199,6 @@ public sealed class HttpServer
             try
             {
                 await WriteResponseAsync(stream, response, cancellationToken).ConfigureAwait(false);
-                await ShutdownSendQuietlyAsync(client, stream, cancellationToken).ConfigureAwait(false);
                 logger.Log("information", LogStages.Http, "http_response", new Dictionary<string, object?>
                 {
                     ["method"] = request.Method,
@@ -207,6 +206,7 @@ public sealed class HttpServer
                     ["status"] = response.StatusCode,
                     ["reason"] = response.ReasonPhrase
                 }, remoteIp: remoteIp);
+                await ShutdownSendQuietlyAsync(client, stream, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
